@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -21,6 +22,9 @@ func (e *Engine) waitApproval(runID string, node domain.WorkflowNode, msg string
 		nr.Status = "waiting_approval"
 		nr.RecoveryState = domain.RunRecoveryNone
 		nr.FinishedAt = time.Now().UTC()
+		// Bind the browser acceptance gate to this exact attempt and rework
+		// counter. Re-entering the gate always starts unconfirmed.
+		nr.BrowserVerification = e.newBrowserVerification(runID, *r, nr)
 		e.event(r, node.ID, "gate.waiting", msg)
 	})
 }
@@ -457,7 +461,10 @@ func (e *Engine) finishAtReason(id string, generation int, status, msg string, r
 	}
 	// Resolving MRs calls Gongfeng, so it runs outside the run state lock.
 	if delivered != nil {
-		_ = e.repo.MarkIssueDeliveredFromSOPMRs(delivered.ExecutionContext.IssueID, e.deliveryMRsFromRun(*delivered), deliveredAt)
+		mrs := e.deliveryMRsFromRun(*delivered)
+		_ = e.repo.MarkIssueDeliveredFromSOPMRs(delivered.ExecutionContext.IssueID, mrs, deliveredAt)
+		e.autoMergeIssueDeliveryMRs(*delivered, mrs)
+		e.autoResolveZentaoBugs(*delivered)
 	}
 	// Failed runs can be retried in the same workspace. Successful and
 	// cancelled runs release their workspace immediately to keep control-plane
@@ -471,6 +478,152 @@ func (e *Engine) finishAtReason(id string, generation int, status, msg string, r
 		}
 		e.cleanupRunWorkspace(id)
 	}
+}
+
+// autoMergeIssueDeliveryMRs lands delivery MRs only when the issue explicitly
+// selected auto_merge_target and every target is a non-production branch.
+// Production branches (master/main/default) always stay manual.
+func (e *Engine) autoMergeIssueDeliveryMRs(run domain.Run, mrs []domain.DeliveryMR) {
+	issueID := strings.TrimSpace(run.ExecutionContext.IssueID)
+	if issueID == "" || len(mrs) == 0 || e.AutoMergeDeliveryMR == nil {
+		return
+	}
+	issue, ok := e.repo.Issue(issueID)
+	if !ok || domain.NormalizeMergePolicy(issue.MergePolicy) != domain.MergePolicyAutoMergeTarget {
+		return
+	}
+	userID := issue.AssigneeUserID
+	if userID <= 0 {
+		userID = run.ExecutionContext.ResponsibleUserID
+	}
+	for _, mr := range mrs {
+		state := strings.ToLower(strings.TrimSpace(mr.State))
+		if state == "merged" || state == "closed" {
+			continue
+		}
+		target := strings.TrimSpace(mr.TargetBranch)
+		if target == "" {
+			target = strings.TrimSpace(issue.TargetBranch)
+		}
+		protected := target == "" ||
+			domain.RequiresMergeApprovalBranch(target, "")
+		if !protected {
+			for _, defaultBranch := range deliveryMRDefaultBranches(run, mr) {
+				if domain.RequiresMergeApprovalBranch(target, defaultBranch) {
+					protected = true
+					break
+				}
+			}
+		}
+		if protected {
+			log.Printf("auto merge skipped run=%s mr=%s target=%q: approval-required branch is manual-only", run.ID, mr.URL, target)
+			_, _ = e.repo.PatchIssue(issueID, func(current *domain.Issue) error {
+				current.Operations = append(current.Operations, domain.IssueOperation{
+					At:     time.Now().UTC(),
+					Actor:  "LoopForge",
+					Action: "merge_blocked",
+					Detail: "已阻止自动合并到需人工审批的分支 " + target + "，请人工确认后合并",
+				})
+				return nil
+			})
+			continue
+		}
+		sourceBranch := deliveryMRSourceBranch(run, mr)
+		mr := mr
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			if err := e.AutoMergeDeliveryMR(ctx, userID, issueID, sourceBranch, mr); err != nil {
+				log.Printf("auto merge delivery MR failed run=%s mr=%s: %v", run.ID, mr.URL, err)
+				_, _ = e.repo.PatchIssue(issueID, func(current *domain.Issue) error {
+					current.Operations = append(current.Operations, domain.IssueOperation{
+						At:     time.Now().UTC(),
+						Actor:  "LoopForge",
+						Action: "merge_failed",
+						Detail: "自动合并到 " + target + " 失败：" + err.Error(),
+					})
+					return nil
+				})
+			}
+		}()
+	}
+}
+
+// autoResolveZentaoBugs marks the ZenTao bugs linked from the delivered issue
+// title as resolved after a successful top-level LOOP run. It runs
+// asynchronously so a slow ZenTao instance never blocks run settlement.
+func (e *Engine) autoResolveZentaoBugs(run domain.Run) {
+	issueID := strings.TrimSpace(run.ExecutionContext.IssueID)
+	if issueID == "" || e.AutoResolveZentaoBugs == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if err := e.AutoResolveZentaoBugs(ctx, issueID); err != nil {
+			log.Printf("auto resolve zentao bugs failed issue=%s: %v", issueID, err)
+		}
+	}()
+}
+
+func deliveryMRDefaultBranches(run domain.Run, mr domain.DeliveryMR) []string {
+	repositories := run.Repositories
+	if len(repositories) == 0 && run.Repository.RepositoryID != "" {
+		repositories = []domain.RepositoryContext{run.Repository}
+	}
+	seen := map[string]bool{}
+	var defaults []string
+	add := func(branch string) {
+		branch = strings.TrimSpace(branch)
+		if branch == "" || seen[branch] {
+			return
+		}
+		seen[branch] = true
+		defaults = append(defaults, branch)
+	}
+	if mr.RepositoryID != "" {
+		for _, repo := range repositories {
+			if repo.RepositoryID == mr.RepositoryID {
+				add(repo.DefaultBranch)
+				return defaults
+			}
+		}
+	}
+	if mr.Project != "" {
+		for _, repo := range repositories {
+			if strings.EqualFold(strings.TrimSpace(repo.GongfengProjectID), strings.TrimSpace(mr.Project)) {
+				add(repo.DefaultBranch)
+				return defaults
+			}
+		}
+	}
+	for _, repo := range repositories {
+		add(repo.DefaultBranch)
+	}
+	add(run.Repository.DefaultBranch)
+	return defaults
+}
+
+func deliveryMRSourceBranch(run domain.Run, mr domain.DeliveryMR) string {
+	repositories := run.Repositories
+	if len(repositories) == 0 && run.Repository.RepositoryID != "" {
+		repositories = []domain.RepositoryContext{run.Repository}
+	}
+	if mr.RepositoryID != "" {
+		for _, repo := range repositories {
+			if repo.RepositoryID == mr.RepositoryID {
+				return strings.TrimSpace(repo.WorkBranch)
+			}
+		}
+	}
+	if mr.Project != "" {
+		for _, repo := range repositories {
+			if strings.EqualFold(strings.TrimSpace(repo.GongfengProjectID), strings.TrimSpace(mr.Project)) {
+				return strings.TrimSpace(repo.WorkBranch)
+			}
+		}
+	}
+	return strings.TrimSpace(run.Repository.WorkBranch)
 }
 
 // hasActiveNode reports whether any node is still executing or waiting on a

@@ -45,6 +45,9 @@ func runFromRow(row runRow) domain.Run {
 	}
 	_ = json.Unmarshal(row.Snapshot, &run.WorkflowSnapshot)
 	_ = json.Unmarshal(row.ExecutionContext, &run.ExecutionContext)
+	if len(row.Requirement) > 0 {
+		_ = json.Unmarshal(row.Requirement, &run.Requirement)
+	}
 	_ = json.Unmarshal(row.UsageJSON, &run.Usage)
 	if row.Created != nil {
 		run.CreatedAt = *row.Created
@@ -78,7 +81,7 @@ func runRowValues(run domain.Run) map[string]any {
 		"repository": jsonBytes(run.Repository),
 		// master 的 repositoriesJSON：空集合写 SQL NULL 而不是 '[]'。
 		"repositories": repositoriesJSONValue(run.Repositories), "snapshot": jsonBytes(run.WorkflowSnapshot),
-		"execution_context": jsonBytes(run.ExecutionContext), "usage_json": jsonBytes(run.Usage),
+		"execution_context": jsonBytes(run.ExecutionContext), "requirement": jsonBytes(run.Requirement), "usage_json": jsonBytes(run.Usage),
 		"tool_calls": run.ToolCalls, "telemetry_sequence": run.TelemetrySequence, "log_sequence": run.LogSequence,
 		"owner_instance_id": run.OwnerInstanceID, "lease_until": timePtr(run.LeaseUntil),
 		"execution_generation": run.Generation, "workspace_host": run.WorkspaceHost, "workspace_root": run.WorkspaceRoot,
@@ -187,7 +190,7 @@ func (r *RunsRepo) runSummariesFor(filter domain.AnalyticsFilter, issueID string
 			'collaborationMode', JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.collaborationMode')), 'status', JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.status')),
 			'version', JSON_EXTRACT(snapshot, '$.version'), 'publishedRevision', JSON_EXTRACT(snapshot, '$.publishedRevision')) AS snapshot`
 	}
-	if err := q.Select("id", "kind", "workflow_id", "status", "admission_state", "queue_entered_at", "quota_exempt", "cancel_requested", "pause_requested", "human_context", "revision", "SUBSTR(input, 1, 500) AS input", "repository", "repositories", snapshotExpr, "execution_context", "usage_json", "tool_calls", "telemetry_sequence", "log_sequence", "owner_instance_id", "lease_until", "execution_generation", "workspace_host", "workspace_root", "workspace_cleaned_at", "created_at", "updated_at").
+	if err := q.Select("id", "kind", "workflow_id", "status", "admission_state", "queue_entered_at", "quota_exempt", "cancel_requested", "pause_requested", "human_context", "revision", "SUBSTR(input, 1, 500) AS input", "repository", "repositories", snapshotExpr, "execution_context", "requirement", "usage_json", "tool_calls", "telemetry_sequence", "log_sequence", "owner_instance_id", "lease_until", "execution_generation", "workspace_host", "workspace_root", "workspace_cleaned_at", "created_at", "updated_at").
 		Order("created_at DESC, id DESC").
 		Find(&rows).Error; err != nil {
 		return nil, nil, err
@@ -764,6 +767,7 @@ func (r *RunsRepo) runNodeSummaries(ids []string) (map[string]map[string]*domain
 		'provider', JSON_EXTRACT(payload, '$.provider'),
 		'model', JSON_EXTRACT(payload, '$.model'),
 		'recoveryState', JSON_EXTRACT(payload, '$.recoveryState'),
+		'browserVerification', JSON_EXTRACT(payload, '$.browserVerification'),
 		'childRunId', JSON_EXTRACT(payload, '$.childRunId'),
 		'usage', JSON_EXTRACT(payload, '$.usage'),
 		'toolCalls', JSON_EXTRACT(payload, '$.toolCalls'),
@@ -832,8 +836,9 @@ func summarizeNode(node domain.NodeRun, nodeID, status string, attempt int) doma
 	summary := domain.NodeRun{
 		NodeID: nodeID, Status: status, Attempt: attempt,
 		ReworkCount: node.ReworkCount, Provider: node.Provider, Model: node.Model, RecoveryState: node.RecoveryState,
-		ChildRunID: node.ChildRunID,
-		Usage:      node.Usage, ToolCalls: node.ToolCalls,
+		BrowserVerification: node.BrowserVerification,
+		ChildRunID:          node.ChildRunID,
+		Usage:               node.Usage, ToolCalls: node.ToolCalls,
 		StartedAt: node.StartedAt, FinishedAt: node.FinishedAt,
 	}
 	if len(node.Error) > 160 {

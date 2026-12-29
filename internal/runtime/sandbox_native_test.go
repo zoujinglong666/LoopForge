@@ -55,6 +55,101 @@ func TestBwrapBunFSMountPoint(t *testing.T) {
 	}
 }
 
+func TestBwrapMasksHostAndSiblingWorkspaces(t *testing.T) {
+	workspace := "/opt/loopforge/workspaces/run-current"
+	args, err := bwrapArgsCommand(workspace, SandboxRequirements{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(args, "\x00")
+	if hidden := bwrapHostMaskPaths("/mnt"); len(hidden) > 0 {
+		if strings.Contains(text, "--tmpfs\x00/mnt\x00") {
+			t.Fatalf("all of /mnt was masked, breaking /etc/resolv.conf: %v", args)
+		}
+		for _, mount := range hidden {
+			if mount == "/mnt/wsl" {
+				t.Fatalf("bwrapHostMaskPaths must preserve /mnt/wsl: %v", hidden)
+			}
+			if !strings.Contains(text, "--tmpfs\x00"+mount+"\x00") {
+				t.Fatalf("host mount %s was not masked: %v", mount, args)
+			}
+		}
+	}
+	if strings.Contains(text, "--tmpfs\x00/mnt/wsl\x00") {
+		t.Fatalf("/mnt/wsl must stay visible for /etc/resolv.conf: %v", args)
+	}
+	// Sibling run workspaces under the parent directory must be hidden.
+	if !strings.Contains(text, "--tmpfs\x00/opt/loopforge/workspaces\x00--tmpfs\x00/tmp\x00--bind\x00"+workspace+"\x00"+workspace+"\x00") {
+		t.Fatalf("sibling workspaces were not masked before binding the run: %v", args)
+	}
+
+	// A workspace located under /mnt must keep its own path visible instead of
+	// masking its parent mount.
+	inside := "/mnt/d/project"
+	args, err = bwrapArgsCommand(inside, SandboxRequirements{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(args, "\x00"), "--tmpfs\x00/mnt/c\x00") {
+		t.Fatalf("/mnt was masked although the workspace lives there: %v", args)
+	}
+
+	// A conversation root under the workspace parent keeps its host directory
+	// visible for the conversation binds.
+	conversation := "/root/.cache/LoopForge/conversations/c1"
+	args, err = bwrapArgsCommand(conversation+"/ws", SandboxRequirements{ConversationRoot: conversation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(args, "\x00"), "--tmpfs\x00/root/.cache/LoopForge/conversations\x00") {
+		t.Fatalf("conversation root parent was masked: %v", args)
+	}
+}
+
+func TestBwrapHostMaskPathsHidesMountsButKeepsWsl(t *testing.T) {
+	mnt := t.TempDir()
+	for _, name := range []string{"c", "d", "wsl", "wslg"} {
+		if err := os.Mkdir(filepath.Join(mnt, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := bwrapHostMaskPaths(mnt)
+	want := []string{filepath.Join(mnt, "c"), filepath.Join(mnt, "d"), filepath.Join(mnt, "wslg")}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("bwrapHostMaskPaths = %v, want %v", got, want)
+	}
+}
+
+func TestBwrapNativeRunHidesHostMountsAndSiblings(t *testing.T) {
+	if !NativeSandboxAvailable("bwrap") {
+		t.Skip("bubblewrap user namespaces unavailable")
+	}
+	base, err := os.MkdirTemp("", "lf-bwrap-scope-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(base)
+	workspace := filepath.Join(base, "run-current")
+	sibling := filepath.Join(base, "run-sibling")
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sibling, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "mine"), []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sibling, "secret"), []byte("no"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sb := &processSandbox{workspace: workspace, driver: "bwrap", binary: "bwrap"}
+	out, err := sb.Exec(t.Context(), CommandSpec{Argv: []string{"sh", "-ec", `test -f mine; test ! -e ../run-sibling/secret; test ! -e /mnt/d/workCode`}}, nil)
+	if err != nil {
+		t.Fatalf("sandbox scope check failed: %v (%s)", err, out)
+	}
+}
+
 func TestBwrapGitToolsExposeOnlyTheBoundInstallation(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)

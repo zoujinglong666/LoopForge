@@ -370,7 +370,10 @@ func (a *protocolAdapter) handleClaudeStream(raw map[string]any) {
 			id := stringValue(content["tool_use_id"])
 			name := a.toolName(id)
 			msg := summarizeToolResult(name, failed, content["content"])
-			a.emit(domain.TelemetryEvent{Category: "tool", Name: "tool.call", Phase: "finish", Level: map[bool]string{true: "error", false: "info"}[failed], Message: msg, SessionID: sessionID, ToolCallID: id, Tool: &domain.ToolObservation{Name: name, Operation: "tool.result", CallID: id, Success: &success}})
+			// A non-zero tool exit is normally exploratory feedback to the agent
+			// (for example grep with no match); keep it visible as a warning so
+			// it is not confused with a failed run or hard execution error.
+			a.emit(domain.TelemetryEvent{Category: "tool", Name: "tool.call", Phase: "finish", Level: map[bool]string{true: "warn", false: "info"}[failed], Message: msg, SessionID: sessionID, ToolCallID: id, Tool: &domain.ToolObservation{Name: name, Operation: "tool.result", CallID: id, Success: &success}})
 		}
 	case "error":
 		stream := a.codeBuddyStream

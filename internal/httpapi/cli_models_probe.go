@@ -432,7 +432,8 @@ func cliModelsOf(models []assistantDiscoveredModel) []domain.CLIModel {
 	out := make([]domain.CLIModel, 0, len(models))
 	for _, model := range models {
 		out = append(out, domain.CLIModel{
-			ID: model.ID, Name: model.Name, Efforts: model.Efforts, DefaultEffort: model.DefaultEffort,
+			ID: model.ID, Name: model.Name, ContextWindow: model.ContextWindow,
+			Efforts: model.Efforts, DefaultEffort: model.DefaultEffort,
 			ReasoningEfforts: model.ReasoningEfforts, DiscoveredReasoningEfforts: model.DiscoveredReasoningEfforts,
 		})
 	}

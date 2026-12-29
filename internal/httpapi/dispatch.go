@@ -12,6 +12,7 @@ import (
 
 	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
+	"agentflow/internal/engine"
 	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 )
@@ -166,8 +167,18 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 	for _, repo := range boundRepositories {
 		rc := repositoryRunContext(repo)
 		if selectedWorkBranch := branchSelection.WorkBranchForRepository(repo.ID); selectedWorkBranch != "" {
+			if domain.IsProtectedProductionBranch(selectedWorkBranch, repo.DefaultBranch) {
+				return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, "禁止直接在默认/生产分支 " + selectedWorkBranch + " 上自动修改；请先选择非生产目标分支"}
+			}
 			rc.WorkBranch = selectedWorkBranch
 			rc.RequireExistingWorkBranch = true
+		}
+		if target := strings.TrimSpace(issue.TargetBranch); target != "" && !rc.RequireExistingWorkBranch {
+			rc.BaseBranch = target
+		}
+		if domain.NormalizeMergePolicy(issue.MergePolicy) == domain.MergePolicyAutoMergeTarget &&
+			domain.SameRequiresMergeApprovalBranch(rc.BaseBranch, rc) {
+			return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, "禁止自动合并到需要人工审批的分支 " + rc.BaseBranch + "；请仅创建 MR 并由人工确认合并"}
 		}
 		if scheduled && !rc.RequireExistingWorkBranch {
 			if integ := domain.NormalizeIntegrateBranch(repo.IntegrateBranch); integ != "" {
@@ -177,10 +188,19 @@ func planIssueDispatch(d *deps, req dispatchRequest, issue domain.Issue, respons
 		}
 		repositories = append(repositories, rc)
 	}
+	referencePaths, refErr := domain.ValidateReferencePaths(issue.ReferencePaths)
+	if refErr != nil {
+		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, refErr.Error()}
+	}
+	if len(referencePaths) > 0 && strings.TrimSpace(issue.ExecutionRunnerID) != "" {
+		return issueDispatchPlan{}, HTTPError{http.StatusBadRequest, "只读参考代码仅支持本机 WSL/Docker 沙箱，当前需求绑定了远程执行机器；请移除远程执行机器或只读参考路径"}
+	}
 	execution := domain.TelemetryContext{
 		Language:  req.Language,
 		ProjectID: issue.ProjectID, IssueID: issue.ID, TAPDID: issue.RequirementTAPDID(), ResponsibleUserID: runUserID, IssueNumber: issue.Number,
-		ScheduleJobID: strings.TrimSpace(req.ScheduleJobID), WorkspaceRunID: req.WorkspaceRunID,
+		EditScope:      domain.NormalizeEditScope(issue.EditScope),
+		ReferencePaths: referencePaths,
+		ScheduleJobID:  strings.TrimSpace(req.ScheduleJobID), WorkspaceRunID: req.WorkspaceRunID,
 		IssueRunnerID: strings.TrimSpace(issue.ExecutionRunnerID),
 	}
 	return issueDispatchPlan{
@@ -221,19 +241,26 @@ func issueRunInput(issue domain.Issue, agreed string, languages ...locale.Langua
 	if agreed != "" {
 		clarified += "\n\nClarification agreed with the user in the AI workspace conversation (the user's answers are part of the requirement; do not ask them again):\n" + agreed
 	}
+	scopeSuffix := ""
+	if scope := domain.NormalizeEditScope(issue.EditScope); len(scope) > 0 {
+		scopeSuffix = lang.Text(
+			"\n\n修改范围（严格限制）：只允许修改以下文件或目录，禁止修改范围外的任何文件：\n- "+strings.Join(scope, "\n- ")+"\n如果修复必须改动范围外文件，请停止并在报告中说明原因，不要擅自扩大修改范围。",
+			"\n\nAllowed edit scope (strict): only modify the following files or directories. Never change anything outside this scope:\n- "+strings.Join(scope, "\n- ")+"\nIf a fix requires files outside the scope, stop and explain why in the report instead of widening the scope.",
+		)
+	}
 	switch {
 	case clarified != "":
 	case !ready:
-		return input, domain.ClarificationInput{Status: "not_ready"}
+		return input + scopeSuffix, domain.ClarificationInput{Status: "not_ready"}
 	default:
-		return input, domain.ClarificationInput{Status: "missing"}
+		return input + scopeSuffix, domain.ClarificationInput{Status: "missing"}
 	}
 	revision := sha256.Sum256([]byte(clarified))
 	out := domain.ClarificationInput{Status: "included", Revision: fmt.Sprintf("%x", revision[:6])}
 	if agreed != "" {
 		out.Source = "conversation"
 	}
-	return input + clarified, out
+	return input + scopeSuffix + clarified, out
 }
 
 func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
@@ -262,6 +289,20 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	project, workflowID, repositories := plan.project, plan.workflowID, plan.repositories
 	scheduled := plan.execution.ScheduleJobID != ""
 	input, clarification := issueRunInput(issue, req.Clarification, locale.Language(req.Language))
+	var requirementSnapshot *domain.RunRequirementSnapshot
+	if snap, reqErr := requirementSnapshotForIssue(d.repo, issue); reqErr != nil {
+		return domain.Task{}, HTTPError{http.StatusBadRequest, reqErr.Error()}
+	} else if snap != nil {
+		requirementSnapshot = snap
+		input += "\n\n" + requirementPromptSummary(snap, locale.Language(req.Language))
+		issue.RequirementTitle = snap.Title
+		issue.RequirementVersionLabel = requirementVersionLabel(snap)
+		_, _ = d.repo.PatchIssue(issue.ID, func(current *domain.Issue) error {
+			current.RequirementTitle = issue.RequirementTitle
+			current.RequirementVersionLabel = issue.RequirementVersionLabel
+			return nil
+		})
+	}
 	// Assign workspace directories before building the prompt so the Agent
 	// sees the real per-repository directories. The engine re-assigns the
 	// same values.
@@ -285,6 +326,12 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 			}
 		}
 		input += "\n- LOOP deliverables (fix-plan.md and other reports not tied to one repository) go to the workspace root, never inside a repository directory\n- do not write to any host absolute path"
+	}
+	if len(plan.execution.ReferencePaths) > 0 {
+		input += "\n\nRead-only reference code (strictly read-only; mounted read-only by the sandbox). Use it only to understand backend/API context; NEVER modify, delete, commit, push, or copy these reference directories into the editable repositories:"
+		for _, mount := range domain.ReferenceMounts(plan.execution.ReferencePaths) {
+			input += fmt.Sprintf("\n- ./.agentflow/reference/%s", mount.Name)
+		}
 	}
 	input = appendSOPHandoff(issue, project, workflowID, input)
 	taskID, dispatchMode := primaryTaskID(issue.ID, workflowID), "primary"
@@ -343,7 +390,11 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 			exec.BotOriginID = repo.BotIssueOriginID(origin.ConversationID, issue.ID)
 		}
 	}
-	run, err := d.engine.StartWithRepositoriesContext(workflowID, input, repositories, exec)
+	runCtx := context.Background()
+	if requirementSnapshot != nil {
+		runCtx = engine.WithRequirementSnapshot(runCtx, requirementSnapshot)
+	}
+	run, err := d.engine.StartWithRepositories(runCtx, workflowID, input, repositories, exec)
 	if err != nil {
 		if req.WorkspaceRunID != "" {
 			if releaseErr := d.repo.ReleaseTaskReservation(task.ID); releaseErr != nil {

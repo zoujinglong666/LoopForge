@@ -43,6 +43,7 @@
     ['.upp-theme-seg', '.active'],
     ['.lang-switch', '.active'],
     ['.req-steps', '[aria-selected="true"]'],
+    ['.rd-segmented', '.is-active'],
   ];
   const same = (a, b) => a && b && ['x', 'y', 'width', 'height', 'opacity'].every(key => a[key] === b[key]);
   const blocked = item => item.matches(':disabled, [disabled], [aria-disabled="true"], [hidden]') || !!item.closest('[inert]');

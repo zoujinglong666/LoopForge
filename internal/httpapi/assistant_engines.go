@@ -384,7 +384,8 @@ func assistantSavedModels(user domain.User, engine string) []assistantDiscovered
 	for _, model := range assistantEngineCustomModels(user, engine) {
 		if model.ID != assistantDefaultModel && assistantValidEngineModel(model.ID) {
 			listed = append(listed, assistantDiscoveredModel{
-				ID: model.ID, Name: model.Name, Efforts: model.Efforts, DefaultEffort: model.DefaultEffort,
+				ID: model.ID, Name: model.Name, ContextWindow: model.ContextWindow,
+				Efforts: model.Efforts, DefaultEffort: model.DefaultEffort,
 				ReasoningEfforts: model.ReasoningEfforts, DiscoveredReasoningEfforts: model.DiscoveredReasoningEfforts,
 			})
 		}
@@ -426,7 +427,8 @@ func assistantModelsForEngine(ctx context.Context, user domain.User, engine stri
 		}
 		models = append(models, assistantModel{
 			ID: item.ID, Name: name, Family: assistantModelFamily(item.ID, engine), Engine: engine,
-			Efforts: assistantModelEffortsForBaseURL(engine+":"+item.ID, catalog, baseURL),
+			ContextWindow: item.ContextWindow,
+			Efforts:       assistantModelEffortsForBaseURL(engine+":"+item.ID, catalog, baseURL),
 		})
 	}
 	return models, pending
@@ -449,8 +451,9 @@ func assistantEngineModels(ctx context.Context, user domain.User, runnerLogin ma
 }
 
 type assistantDiscoveredModel struct {
-	ID   string
-	Name string
+	ID            string
+	Name          string
+	ContextWindow int64
 	// Efforts and DefaultEffort describe a Cursor family folded out of the
 	// CLI's list (domain.CLIModel).
 	Efforts                    map[string]string
@@ -761,11 +764,17 @@ func discoverAssistantEngineModelPages(ctx context.Context, client *http.Client,
 		}
 		var payload struct {
 			Data []struct {
-				ID                        string    `json:"id"`
-				Name                      string    `json:"name"`
-				DisplayName               string    `json:"display_name"`
-				ReasoningEfforts          *[]string `json:"reasoningEfforts"`
-				SupportedReasoningEfforts *[]string `json:"supported_reasoning_efforts"`
+				ID                        string          `json:"id"`
+				Name                      string          `json:"name"`
+				DisplayName               string          `json:"display_name"`
+				ContextWindow             int64           `json:"context_window"`
+				MaxInputTokens            int64           `json:"max_input_tokens"`
+				ContextLength             int64           `json:"context_length"`
+				MaxContextWindow          int64           `json:"max_context_window"`
+				ReasoningEfforts          json.RawMessage `json:"reasoningEfforts"`
+				SupportedReasoningEfforts json.RawMessage `json:"supported_reasoning_efforts"`
+				ReasoningLevels           json.RawMessage `json:"reasoning_levels"`
+				SupportedReasoningLevels  json.RawMessage `json:"supported_reasoning_levels"`
 			} `json:"data"`
 			HasMore bool   `json:"has_more"`
 			LastID  string `json:"last_id"`
@@ -783,11 +792,22 @@ func discoverAssistantEngineModelPages(ctx context.Context, client *http.Client,
 			if name == "" {
 				name = strings.TrimSpace(item.Name)
 			}
-			efforts := item.ReasoningEfforts
-			if efforts == nil {
-				efforts = item.SupportedReasoningEfforts
-			}
-			out = append(out, assistantDiscoveredModel{ID: id, Name: truncateRunes(name, 64), DiscoveredReasoningEfforts: efforts})
+			efforts := pickDiscoveredEfforts(
+				item.ReasoningEfforts,
+				item.SupportedReasoningEfforts,
+				item.ReasoningLevels,
+				item.SupportedReasoningLevels,
+			)
+			contextWindow := discoveredContextWindow(
+				item.ContextWindow,
+				item.MaxInputTokens,
+				item.ContextLength,
+				item.MaxContextWindow,
+			)
+			out = append(out, assistantDiscoveredModel{
+				ID: id, Name: truncateRunes(name, 64), ContextWindow: contextWindow,
+				DiscoveredReasoningEfforts: efforts,
+			})
 			if len(out) > assistantDiscoverySafetyMaxModels {
 				return nil, fmt.Errorf("%s 返回的模型超过防御上限 %d", endpoint, assistantDiscoverySafetyMaxModels)
 			}
@@ -808,6 +828,81 @@ func discoverAssistantEngineModelPages(ctx context.Context, client *http.Client,
 		seenCursors[next] = true
 		cursor = next
 	}
+}
+
+// pickDiscoveredEfforts accepts both the camelCase arrays published by some
+// gateways and the snake_case lists used by OpenAI-compatible gateways and
+// Magpie. Magpie's supported_reasoning_levels uses objects such as
+// {"effort":"low"}; supported_reasoning_efforts and reasoning_levels use plain
+// strings. An explicit empty array stays an explicit "default only" list.
+func pickDiscoveredEfforts(raws ...json.RawMessage) *[]string {
+	var empty *[]string
+	for _, raw := range raws {
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed == "" || trimmed == "null" {
+			continue
+		}
+		levels := parseDiscoveredEfforts(raw)
+		if levels == nil {
+			continue
+		}
+		if len(*levels) > 0 {
+			return levels
+		}
+		if empty == nil {
+			empty = levels
+		}
+	}
+	return empty
+}
+
+func parseDiscoveredEfforts(raw json.RawMessage) *[]string {
+	var plain []string
+	if err := json.Unmarshal(raw, &plain); err == nil {
+		return normalizeDiscoveredEfforts(plain)
+	}
+	var objects []struct {
+		Effort string `json:"effort"`
+		Level  string `json:"level"`
+		Value  string `json:"value"`
+		Name   string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &objects); err != nil {
+		return nil
+	}
+	plain = make([]string, 0, len(objects))
+	for _, object := range objects {
+		for _, candidate := range []string{object.Effort, object.Level, object.Value, object.Name} {
+			if strings.TrimSpace(candidate) != "" {
+				plain = append(plain, candidate)
+				break
+			}
+		}
+	}
+	return normalizeDiscoveredEfforts(plain)
+}
+
+func normalizeDiscoveredEfforts(levels []string) *[]string {
+	out := make([]string, 0, len(levels))
+	seen := make(map[string]bool, len(levels))
+	for _, level := range levels {
+		level = strings.TrimSpace(level)
+		if level == "" || seen[level] {
+			continue
+		}
+		seen[level] = true
+		out = append(out, level)
+	}
+	return &out
+}
+
+func discoveredContextWindow(values ...int64) int64 {
+	for _, value := range values {
+		if value > 0 && value <= domain.MaxConfiguredContextWindow {
+			return value
+		}
+	}
+	return 0
 }
 
 func discoverApprovalReviewAPIModels(ctx context.Context, protocol, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {

@@ -267,6 +267,13 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		} else if !h.requireProjectWriter(c, v.ProjectID) {
 			return
 		}
+		v.EditScope = domain.NormalizeEditScope(v.EditScope)
+		refPaths, refErr := domain.ValidateReferencePaths(v.ReferencePaths)
+		if refErr != nil {
+			c.JSON(http.StatusBadRequest, map[string]string{"error": refErr.Error()})
+			return
+		}
+		v.ReferencePaths = refPaths
 		// A client may pick the id of a new requirement; only an existing one
 		// takes attachments through its own attachment endpoint.
 		if (len(imageFiles) > 0 || len(attachmentFiles) > 0) && (found || (req.SyncTarget != "" && !strings.EqualFold(req.SyncTarget, "local"))) {
@@ -454,6 +461,33 @@ func mergeIssueEdit(v, existing domain.Issue) domain.Issue {
 	if v.BaseBranch == "" {
 		v.BaseBranch = existing.BaseBranch
 	}
+	if v.TargetBranch == "" {
+		v.TargetBranch = existing.TargetBranch
+	}
+	if v.EditScope == nil {
+		v.EditScope = existing.EditScope
+	}
+	if v.ReferencePaths == nil {
+		v.ReferencePaths = existing.ReferencePaths
+	}
+	if v.RequirementDocID == "" {
+		v.RequirementDocID = existing.RequirementDocID
+	}
+	if v.RequirementVersion == 0 {
+		v.RequirementVersion = existing.RequirementVersion
+	}
+	if v.RequirementIterationID == "" {
+		v.RequirementIterationID = existing.RequirementIterationID
+	}
+	if v.RequirementTitle == "" {
+		v.RequirementTitle = existing.RequirementTitle
+	}
+	if v.RequirementVersionLabel == "" {
+		v.RequirementVersionLabel = existing.RequirementVersionLabel
+	}
+	if v.MergePolicy == "" {
+		v.MergePolicy = existing.MergePolicy
+	}
 	if v.Kind == "" {
 		v.Kind = existing.Kind
 	}
@@ -522,6 +556,7 @@ var issueRoutes = map[string]issueRoute{
 	"/api/issues/:id/chat-clarify/cancel":       {handle: issuesHandlers.cancelChatClarifyIssue, methods: []string{http.MethodPost}},
 	"/api/issues/:id/reopen":                    {handle: issuesHandlers.reopenIssue, methods: []string{http.MethodPost}},
 	"/api/issues/:id/close":                     {handle: issuesHandlers.closeIssue, methods: []string{http.MethodPost}},
+	"/api/issues/:id/zentao-resolve":            {handle: issuesHandlers.issueZentaoResolve, methods: []string{http.MethodPost}},
 	"/api/issues/:id/resync-tapd":               {handle: issuesHandlers.resyncTAPDIssue, methods: []string{http.MethodPost}},
 	"/api/issues/:id/requirement":               {handle: issuesHandlers.issueRequirement, methods: []string{http.MethodGet}},
 	"/api/issues/:id/sops":                      {handle: issuesHandlers.issueSOPs, methods: []string{http.MethodGet, http.MethodPut}},
@@ -688,6 +723,17 @@ func issueChangeDetail(before, after domain.Issue) (string, []domain.IssueFieldC
 	change("关联 LOOP", before.WorkflowID, after.WorkflowID)
 	change("统计关联 TAPD ID", before.TapdID, after.TapdID)
 	change("继续开发分支", branch(before.BaseBranch), branch(after.BaseBranch))
+	change("修改目标分支", branch(before.TargetBranch), branch(after.TargetBranch))
+	change("允许修改范围", strings.Join(domain.NormalizeEditScope(before.EditScope), "、"), strings.Join(domain.NormalizeEditScope(after.EditScope), "、"))
+	change("需求文档", before.RequirementDocID, after.RequirementDocID)
+	change("本期需求", before.RequirementIterationID, after.RequirementIterationID)
+	mergePolicyName := func(value string) string {
+		if domain.NormalizeMergePolicy(value) == domain.MergePolicyAutoMergeTarget {
+			return "自动合并到目标分支"
+		}
+		return "仅创建 MR"
+	}
+	change("合并策略", mergePolicyName(before.MergePolicy), mergePolicyName(after.MergePolicy))
 	if !slices.Equal(before.RepositoryIDs, after.RepositoryIDs) || before.RepositoryID != after.RepositoryID {
 		change("代码仓库", strings.Join(issueAuditRepositoryIDs(before), "、"), strings.Join(issueAuditRepositoryIDs(after), "、"))
 	}

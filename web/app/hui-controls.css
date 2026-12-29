@@ -241,10 +241,11 @@ input[type="checkbox"]:is([role="switch"], .hui-switch):not(.pa-switch-wrap > in
 #confirmModal .confirm-header-text p { margin: 0; color: var(--hui-muted); font-size: 13px; line-height: 1.55; white-space: pre-line; word-break: break-word; }
 #confirmModal .confirm-prompt-wrap { margin-top: 14px; }
 #confirmModal .confirm-prompt-wrap label { display: block; margin-bottom: 6px; color: var(--hui-muted); font: 500 12.5px/1.4 var(--hui-sans); }
-#confirmModal .confirm-prompt-wrap :is(input, textarea) { box-sizing: border-box; width: 100%; border: 1px solid var(--hui-border-strong); border-radius: 8px; background: var(--hui-surface); color: var(--hui-text); box-shadow: none; font: 400 13px/1.5 var(--hui-sans); outline: 0; transition: border-color .18s var(--hui-ease-flow), box-shadow .18s var(--hui-ease-flow); }
-#confirmModal .confirm-prompt-wrap input { height: 36px; padding: 0 10px; }
+#confirmModal .confirm-prompt-wrap :is(input, textarea, select) { box-sizing: border-box; width: 100%; border: 1px solid var(--hui-border-strong); border-radius: 8px; background: var(--hui-surface); color: var(--hui-text); box-shadow: none; font: 400 13px/1.5 var(--hui-sans); outline: 0; transition: border-color .18s var(--hui-ease-flow), box-shadow .18s var(--hui-ease-flow); }
+#confirmModal .confirm-prompt-wrap input, #confirmModal .confirm-prompt-wrap select { height: 36px; padding: 0 10px; }
+#confirmModal .confirm-prompt-wrap select { padding-right: 30px; cursor: pointer; }
 #confirmModal .confirm-prompt-wrap textarea { min-height: 88px; padding: 8px 10px; resize: vertical; }
-#confirmModal .confirm-prompt-wrap :is(input, textarea):focus { border-color: var(--hui-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hui-accent) 14%, transparent); }
+#confirmModal .confirm-prompt-wrap :is(input, textarea, select):focus { border-color: var(--hui-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hui-accent) 14%, transparent); }
 #confirmModal .confirm-prompt-wrap :is(input, textarea)::placeholder { color: var(--hui-tertiary); }
 #confirmModal .rerun-node-hint { color: var(--hui-muted); font-size: 12.5px; }
 #confirmModal .confirm-modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }

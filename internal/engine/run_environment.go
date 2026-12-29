@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -190,6 +191,20 @@ func (e *Engine) acquireRunEnvironment(ctx context.Context, run domain.Run, prof
 			return nil, false, err
 		}
 		profile, resources = spec.Profile, sandboxResourcesFromSnapshot(spec)
+	}
+	referencePaths, err := domain.ValidateReferencePaths(run.ExecutionContext.ReferencePaths)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(referencePaths) > 0 {
+		if e.defaultExecutionRunner(run) != "" {
+			return nil, false, fmt.Errorf("只读参考代码仅支持本机 WSL/Docker 沙箱；当前运行使用远程执行机器，请移除远程执行机器或只读参考路径")
+		}
+		driver, driverErr := domain.ResolveSandboxDriver(profile.Driver, goruntime.GOOS)
+		if driverErr != nil || (driver != domain.SandboxDriverBwrap && driver != domain.SandboxDriverDocker) {
+			return nil, false, fmt.Errorf("只读参考代码仅支持本机 WSL (bwrap) 或 Docker 沙箱，当前沙箱驱动 %q 不支持", profile.Driver)
+		}
+		requirements.ReferenceMounts = domain.ReferenceMounts(referencePaths)
 	}
 	ctx = runtime.WithPrivilegedSandboxSetting(ctx, e.repo.PlatformRunnerPrivilegedSandbox)
 	sandbox, err := e.sandboxes.AcquireRunIn(ctx, run.ID, workspaceRunID(current), profile, requirements, credentials, resources)

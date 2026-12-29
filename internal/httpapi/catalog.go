@@ -182,6 +182,27 @@ func (h *catalogHandlers) repositories(c *gin.Context) {
 		h.saveRepository(c, v)
 		return
 	}
+	if gitlabInfo, ok := domain.ParseGitLabRepositoryURL(sshReference); ok {
+		if v.Provider != "" && v.Provider != domain.RepositoryProviderHTTPS && v.Provider != domain.RepositoryProviderHTTP && v.Provider != "gitlab" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "GitLab 仓库地址与所选协议不一致"})
+			return
+		}
+		if body.RepoURL != "" && body.URL != "" {
+			if other, ok := domain.ParseGitLabRepositoryURL(body.URL); !ok || other.Project != gitlabInfo.Project {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "repoUrl 与 url 指向不同仓库"})
+				return
+			}
+		}
+		v.Provider, v.CloneURL, v.GongfengProjectID, v.WebURL = domain.RepositoryProviderHTTPS, gitlabInfo.CloneURL, "", gitlabInfo.WebURL
+		if v.Name == "" {
+			v.Name = gitlabInfo.Name
+		}
+		if v.DefaultBranch == "" {
+			v.DefaultBranch = "main"
+		}
+		h.saveRepository(c, v)
+		return
+	}
 	// One pasted repository reference (web / SSH / clone / git clone)
 	// A generic web Git URL uses Git transport without a hosting adapter.
 	reference, cloneCommand := strings.CutPrefix(sshReference, "git clone ")

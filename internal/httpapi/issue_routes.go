@@ -245,6 +245,68 @@ func (h issuesHandlers) closeIssue(c *gin.Context, issue domain.Issue) {
 	h.writeIssueView(c, 200, closed)
 }
 
+// issueZentaoResolve manually marks the ZenTao bugs referenced in the issue
+// title as resolved (resolution=fixed). Closing a ZenTao bug is intentionally
+// not supported here: it stays a manual action on ZenTao itself.
+func (h issuesHandlers) issueZentaoResolve(c *gin.Context, issue domain.Issue) {
+	zt := &zentaoHandlers{deps: h.deps}
+	if !zt.requireZentaoBugOperator(c) {
+		return
+	}
+	ids := zentaoLinkedBugIDsFromTitle(issue.Title)
+	if len(ids) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "该需求标题未关联禅道 Bug"})
+		return
+	}
+	var request struct {
+		Comment string `json:"comment"`
+	}
+	if !decodeOptional(c, &request) {
+		return
+	}
+	comment := strings.TrimSpace(request.Comment)
+	if err := validateZentaoComment(comment); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	reason := comment
+	if reason == "" {
+		reason = "LoopForge 人工确认修改完成，将禅道 Bug 标记为已修改"
+	}
+	user, _ := h.requestUser(c.Request, true)
+	actor, actorID := actorLabel(user)
+	if actor == "" {
+		actor = zt.zentaoOperator(c)
+	}
+	result, err := zt.resolveLinkedZentaoBugs(c.Request.Context(), issue.ID, actor, actorID, reason)
+	if err != nil {
+		if errors.Is(err, errZentaoNotConfigured) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	saved := issue
+	if latest, ok := h.repo.Issue(issue.ID); ok {
+		saved = latest
+	}
+	var issueView any = saved
+	if views, viewErr := h.issueDeletionViews([]domain.Issue{saved}); viewErr == nil && len(views) == 1 {
+		issueView = views[0]
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"ok":       result.OK,
+		"message":  result.Message,
+		"bugIds":   result.BugIDs,
+		"results":  result.Results,
+		"resolved": result.Resolved,
+		"skipped":  result.Skipped,
+		"failed":   result.Failed,
+		"issue":    issueView,
+	})
+}
+
 func (h issuesHandlers) resyncTAPDIssue(c *gin.Context, issue domain.Issue) {
 	if issue.Source != "tapd" || issue.ExternalRef == nil || strings.TrimSpace(issue.ExternalRef.ExternalID) == "" {
 		c.JSON(400, map[string]string{"error": "仅 TAPD 来源的需求支持重新同步"})

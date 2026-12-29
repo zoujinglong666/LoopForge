@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/subtle"
+	"errors"
 	"flag"
 	"io"
 	"io/fs"
@@ -101,8 +102,10 @@ type Server struct {
 	notifications   *notificationHandlers
 	botInteractions *botInteractionHandlers
 	botIdentities   *botIdentityHandlers
-	know            *knowledgeHandlers // knowledge.go / knowledge_proxy.go
-	evolution       *evolutionHandlers // evolution.go / evolution_jobs.go
+	know            *knowledgeHandlers   // knowledge.go / knowledge_proxy.go
+	evolution       *evolutionHandlers   // evolution.go / evolution_jobs.go
+	zentao          *zentaoHandlers      // zentao.go
+	requirements    *requirementHandlers // requirement_docs.go
 }
 
 func New(s *repo.Store, e *engine.Engine, syncSvc *tracker.Service, basicUser, basicPass string) *gin.Engine {
@@ -194,6 +197,8 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		syncAPI:         &syncHandlers{deps: d},
 		know:            &knowledgeHandlers{deps: d, svc: knowledgeSvc, exec: knowledgeExec, legacy: knowledge.NewLegacyService(s, randomID), activity: &knowledgeActivityLog{}},
 		evolution:       newEvolutionHandlers(d),
+		zentao:          &zentaoHandlers{deps: d},
+		requirements:    &requirementHandlers{deps: d},
 	}
 	e.WorkspaceActive = func(run domain.Run) bool { return api.runs.terminals.HasRunScope(run.ID) }
 	e.ResolveGitCommitIdentity = func(ctx context.Context, _ int64, cred domain.GitHTTPCredentialSecret) (string, string) {
@@ -205,6 +210,25 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		e.MergeIntoBranch = syncSvc.EnsureAndMergeBranchMR
 		e.FindBranchMR = syncSvc.FindBranchMR
 		e.FindBranchMRsInto = syncSvc.FindBranchMRsInto
+	}
+	e.AutoMergeDeliveryMR = func(ctx context.Context, userID int64, issueID, sourceBranch string, mr domain.DeliveryMR) error {
+		if syncSvc != nil && mr.Project != "" {
+			if platform, _, _, external := domain.ExternalMRProject(mr.Project); external {
+				_ = platform
+				return autoMergeDeliveryMR(ctx, s, userID, issueID, mr)
+			}
+			if !strings.HasPrefix(mr.URL, "http") || !strings.HasPrefix(mr.Project, "github:") {
+				return autoMergeGongfengDeliveryMR(ctx, s, syncSvc, userID, issueID, sourceBranch, mr)
+			}
+		}
+		return autoMergeDeliveryMR(ctx, s, userID, issueID, mr)
+	}
+	e.AutoResolveZentaoBugs = func(ctx context.Context, issueID string) error {
+		_, err := api.zentao.resolveLinkedZentaoBugs(ctx, issueID, "LoopForge", 0, "LoopForge LOOP 运行成功并交付，自动将禅道 Bug 标记为已修改")
+		if errors.Is(err, errZentaoNotConfigured) {
+			return nil
+		}
+		return err
 	}
 	// Wake long-polling CLI runners the moment the engine queues a task.
 	e.SetRunnerDispatchNotify(func(provider string) { api.runners.runnerWaiters.notify([]string{provider}) })
@@ -220,6 +244,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	if bg != nil && bg.sopDetectionContext != nil {
 		go api.evolution.monitorSOPDetection(bg.sopDetectionContext, bg.gate())
 		runAfterGate(bg.gate(), func() { api.issues.startDependencyDispatcher(bg.sopDetectionContext) })
+		runAfterGate(bg.gate(), func() { api.zentao.startAutomation(bg.sopDetectionContext) })
 	}
 	runAfterGate(bg.gate(), stream.recoverClarifyJobs)
 	g := gin.New()
@@ -246,6 +271,48 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		g.Use(basicAuth(basicUser, basicPass))
 	}
 	g.Use(d.runWriteGuard(), d.assetWriteGuard())
+
+	// --- ZenTao bug list ---
+	g.GET("/api/zentao/settings", api.zentao.settings)
+	g.PUT("/api/zentao/settings", api.zentao.saveSettings)
+	g.PUT("/api/zentao/settings/product", api.zentao.saveDefaultProduct)
+	g.POST("/api/zentao/settings/test", api.zentao.test)
+	g.GET("/api/zentao/products", api.zentao.products)
+	g.GET("/api/zentao/users", api.zentao.users)
+	g.GET("/api/zentao/bugs", api.zentao.bugs)
+	g.GET("/api/zentao/bugs/:id", api.zentao.bug)
+	g.PUT("/api/zentao/bugs/:id/ai-description", api.zentao.saveBugAIDescriptionHandler)
+	g.POST("/api/zentao/bugs/:id/close", api.zentao.closeBug)
+	g.POST("/api/zentao/bugs/:id/resolve", api.zentao.resolveBug)
+	g.POST("/api/zentao/bugs/:id/assign", api.zentao.assignBug)
+	g.POST("/api/zentao/bugs/:id/confirm", api.zentao.confirmBug)
+	g.POST("/api/zentao/bugs/:id/active", api.zentao.activateBug)
+	g.POST("/api/zentao/bugs/:id/comment", api.zentao.commentBug)
+	g.GET("/api/zentao/automation", api.zentao.automation)
+	g.PUT("/api/zentao/automation", api.zentao.saveAutomation)
+	g.POST("/api/zentao/automation/run", api.zentao.runAutomation)
+
+	// --- requirement documents & current iteration ---
+	g.GET("/api/requirement-docs", api.requirements.docs)
+	g.POST("/api/requirement-docs", api.requirements.saveDoc)
+	g.PUT("/api/requirement-docs", api.requirements.saveDoc)
+	g.GET("/api/requirement-docs/:id", api.requirements.doc)
+	g.DELETE("/api/requirement-docs/:id", api.requirements.deleteDoc)
+	g.PUT("/api/requirement-docs/:id/meta", api.requirements.updateDocMeta)
+	g.POST("/api/requirement-docs/:id/publish", api.requirements.publishDoc)
+	g.GET("/api/requirement-docs/:id/versions", api.requirements.versions)
+	g.POST("/api/requirement-docs/:id/restore", api.requirements.restoreVersion)
+	g.GET("/api/requirement-doc-categories", api.requirements.categories)
+	g.POST("/api/requirement-doc-categories", api.requirements.saveCategory)
+	g.PUT("/api/requirement-doc-categories", api.requirements.renameCategory)
+	g.PUT("/api/requirement-doc-categories/meta", api.requirements.updateCategoryMeta)
+	g.DELETE("/api/requirement-doc-categories", api.requirements.deleteCategory)
+	g.POST("/api/requirement-doc-images", api.requirements.uploadDocImage)
+	g.GET("/api/requirement-doc-images/:id", api.requirements.docImage)
+	g.GET("/api/requirement-iterations", api.requirements.iterations)
+	g.POST("/api/requirement-iterations", api.requirements.saveIteration)
+	g.PUT("/api/requirement-iterations", api.requirements.saveIteration)
+	g.DELETE("/api/requirement-iterations/:id", api.requirements.deleteIteration)
 
 	g.GET("/api/notification-bots", api.notifications.bots)
 	g.POST("/api/notification-bots", api.notifications.bots)
@@ -448,6 +515,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.PUT("/api/repositories", api.catalog.repositories)
 	g.DELETE("/api/repositories", api.catalog.repositories)
 	g.GET("/api/repositories/:id", api.catalog.repository)
+	g.GET("/api/repositories/:id/branches", api.catalog.repositoryBranches)
 	g.GET("/api/issues", api.issues.issues)
 	g.PUT("/api/issues", api.issues.issues)
 	g.POST("/api/issues", api.issues.issues)
@@ -467,6 +535,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.Any("/api/issues/:id/chat-clarify/cancel", api.issues.issue)
 	g.Any("/api/issues/:id/reopen", api.issues.issue)
 	g.Any("/api/issues/:id/close", api.issues.issue)
+	g.Any("/api/issues/:id/zentao-resolve", api.issues.issue)
 	g.Any("/api/issues/:id/resync-tapd", api.issues.issue)
 	g.Any("/api/issues/:id/requirement", api.issues.issue)
 	g.Any("/api/issues/:id/sops", api.issues.issue)
@@ -649,6 +718,8 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.POST("/api/runs/:id/signals", api.runs.run)
 	g.GET("/api/runs/:id/artifacts/:name", api.runs.run)
 	g.POST("/api/runs/:id/approve", api.runs.run)
+	g.POST("/api/runs/:id/browser-acceptance/open", api.runs.browserAcceptanceOpen)
+	g.POST("/api/runs/:id/browser-acceptance/confirm", api.runs.browserAcceptanceConfirm)
 	g.POST("/api/runs/:id/reject", api.runs.run)
 	g.POST("/api/runs/:id/retry", api.runs.run)
 	g.POST("/api/runs/:id/decline-retry", api.runs.run)

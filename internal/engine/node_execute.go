@@ -817,6 +817,9 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		issueAssetCtx, issueAssetFiles := runnerIssueAssetInputs(issueAssets, runner.SupportsArtifactTransfer())
 		artifactContext = joinArtifactContexts(artifactContext, issueAssetCtx)
 		inputs = append(inputs, issueAssetFiles...)
+		if current.Requirement != nil && strings.TrimSpace(current.Requirement.Markdown) != "" {
+			inputs = append(inputs, domain.RunnerInputFile{Path: domain.RequirementInputRelPath, Content: current.Requirement.Markdown})
+		}
 		reported = sb.beginReportedOutputs(node.ID, inputs)
 		reported.transfer = runner.SupportsArtifactTransfer()
 		reported.staleInputs = staleInputs
@@ -841,6 +844,10 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		issueAssetCtx, err := materializeIssueAssets(sb.Workspace(), issueAssets)
 		if err != nil {
 			failNode(fmt.Errorf("issue attachments handoff: %w", err), nodeRejects(node))
+			return
+		}
+		if err := materializeRequirementSnapshot(sb.Workspace(), current.Requirement); err != nil {
+			failNode(err, nodeRejects(node))
 			return
 		}
 		artifactContext = joinArtifactContexts(artifactContext, issueAssetCtx)

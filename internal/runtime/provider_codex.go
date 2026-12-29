@@ -300,6 +300,10 @@ func codexConfigArgs(instructions string, skillPaths []string, servers []domain.
 		"-c", "developer_instructions=" + strconv.Quote(instructions),
 		// Isolation vars and scoped credentials are handled at Exec.
 		"-c", codexCoreShellEnvironment,
+		// Offline/internal networks cannot reach Statsig; disable the analytics
+		// and remote-gate clients so Codex does not retry them every minute.
+		"-c", "analytics.enabled=false",
+		"-c", "features.statsig_gates=false",
 	}
 	if len(skillPaths) > 0 {
 		entries := make([]string, 0, len(skillPaths))

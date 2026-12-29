@@ -13,11 +13,12 @@ import (
 
 // executorModelInfo describes one selectable model of a built-in CLI.
 type executorModelInfo struct {
-	ID      string                 `json:"id"`
-	Name    string                 `json:"name"`
-	Family  string                 `json:"family"`
-	Credits string                 `json:"credits,omitempty"`
-	Efforts []executorEffortOption `json:"efforts"`
+	ID            string                 `json:"id"`
+	Name          string                 `json:"name"`
+	Family        string                 `json:"family"`
+	Credits       string                 `json:"credits,omitempty"`
+	ContextWindow int64                  `json:"contextWindow,omitempty"`
+	Efforts       []executorEffortOption `json:"efforts"`
 }
 
 // executorEffortOption is one reasoning-effort level of a built-in CLI.
@@ -282,10 +283,11 @@ func (h *catalogHandlers) executorModels(c *gin.Context) {
 				modelID = engine + ":" + modelID
 			}
 			catalog.Models = append(catalog.Models, executorModelInfo{
-				ID:      model.ID,
-				Name:    name,
-				Family:  assistantModelFamily(model.ID, engine),
-				Efforts: effortOptions(assistantModelEffortsForBaseURL(modelID, personal, baseURL)),
+				ID:            model.ID,
+				Name:          name,
+				Family:        assistantModelFamily(model.ID, engine),
+				ContextWindow: model.ContextWindow,
+				Efforts:       effortOptions(assistantModelEffortsForBaseURL(modelID, personal, baseURL)),
 			})
 		}
 		if len(catalog.Models) > 0 {

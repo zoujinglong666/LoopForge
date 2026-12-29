@@ -546,6 +546,12 @@ function issueRelationChips(i){
     const unmet=issueUnmetPrerequisites(i).filter(p=>p.relation==='dependency').length;
     chips.push(`<span class="issue-title-tag issue-relation-tag tone-${unmet?'warn':'neutral'}" title="${escapeHTML(unmet?issuePrerequisiteBlockReason(i):lfT('前置需求均已完成','All prerequisites finished'))}">${escapeHTML(lfT(`前置 ${deps.length-unmet}/${deps.length}`,`Prerequisites ${deps.length-unmet}/${deps.length}`))}</span>`);
   }
+  const zentaoIDs=typeof issueZentaoBugIDs==='function'?issueZentaoBugIDs(i):[];
+  if(zentaoIDs.length){
+    const resolved=zentaoIDs.filter(id=>issueZentaoResolveState(i,id)==='resolved').length;
+    const label=lfT(`禅道 ${resolved}/${zentaoIDs.length} 已修改`,`ZenTao ${resolved}/${zentaoIDs.length} resolved`);
+    chips.push(`<span class="issue-title-tag issue-relation-tag tone-${resolved===zentaoIDs.length?'cyan':'warn'}" title="${escapeHTML(`关联禅道 Bug ${zentaoIDs.map(id=>'#'+id).join('、')}；关闭仍需在禅道手动操作`)}">${escapeHTML(label)}</span>`);
+  }
   return chips.length?`<span class="issue-relation-tags">${chips.join('')}</span>`:'';
 }
 function issueListProgress(i,run,w){
@@ -589,7 +595,9 @@ function issueRow(i){
   const rowTone=needsConfirm?' needs-confirm':(isFailed?' needs-attention':'');
   const owner=issueOwnerSummary(i);
   const pri=i.priority||'medium',status=issueStatusText(i);
-  return `<div class="issue-table-row${rowTone}" role="row" data-id="${escapeHTML(i.id)}">${state.issueSelectionMode?`<div class="issue-select-cell">${issueSelectionCheckbox(i)}</div>`:''}<div class="issue-key-cell" title="${escapeHTML(String(issueKeyLabel(i)||''))}">${issueKeyMarkup(i)}</div><div class="issue-title-cell">${issueTitleMarkup(i.title)}${issueRelationChips(i)}</div><div class="issue-source-cell">${issueSourceMarkup(i)}</div><div class="issue-assignee-cell" title="${escapeHTML(owner)}">${issueOwnerAvatar(i)}<span class="issue-assignee-name">${escapeHTML(owner)}</span></div><div class="issue-repository-cell" title="${escapeHTML(issueRepos.map(r=>r.name).join('、')||'未绑定')} · ${escapeHTML(i.baseBranch||repo?.defaultBranch||'')}">${escapeHTML(repoLabel)}</div><div class="issue-priority-cell">${issuePriorityMarkup(pri)}</div><div class="issue-workflow-cell" title="${escapeHTML(sop)}">${escapeHTML(sop)}${laneDots}</div><div class="issue-status-cell" title="${escapeHTML(status)}">${escapeHTML(status)}</div><div class="issue-stage-cell ${stage.key}" title="${escapeHTML(stage.hint)}">${issueStageBadge(stage)}</div><div class="issue-progress-cell${progressCls}" title="${escapeHTML(progressTitle)}"><b>${escapeHTML(progressText)}</b><span class="issue-progress-track"><i style="width:${trackWidth}%"></i></span></div><div class="issue-actions-cell">${issueActionButtons(i)}</div></div>`;
+  const requirementLabel=String(i.requirementTitle||'').trim()?`${i.requirementTitle}${i.requirementVersionLabel?` · ${i.requirementVersionLabel}`:''}`:'';
+  const requirementChip=requirementLabel?`<span class="issue-req-chip" title="${escapeHTML(requirementLabel)}">需求 · ${escapeHTML(i.requirementTitle)}${i.requirementVersionLabel?` · ${escapeHTML(i.requirementVersionLabel)}`:''}</span>`:'';
+  return `<div class="issue-table-row${rowTone}" role="row" data-id="${escapeHTML(i.id)}">${state.issueSelectionMode?`<div class="issue-select-cell">${issueSelectionCheckbox(i)}</div>`:''}<div class="issue-key-cell" title="${escapeHTML(String(issueKeyLabel(i)||''))}">${issueKeyMarkup(i)}</div><div class="issue-title-cell">${issueTitleMarkup(i.title)}${issueRelationChips(i)}${requirementChip}</div><div class="issue-source-cell">${issueSourceMarkup(i)}</div><div class="issue-assignee-cell" title="${escapeHTML(owner)}">${issueOwnerAvatar(i)}<span class="issue-assignee-name">${escapeHTML(owner)}</span></div><div class="issue-repository-cell" title="${escapeHTML(issueRepos.map(r=>r.name).join('、')||'未绑定')} · ${escapeHTML(i.baseBranch||repo?.defaultBranch||'')}">${escapeHTML(repoLabel)}</div><div class="issue-priority-cell">${issuePriorityMarkup(pri)}</div><div class="issue-workflow-cell" title="${escapeHTML(sop)}">${escapeHTML(sop)}${laneDots}</div><div class="issue-status-cell" title="${escapeHTML(status)}">${escapeHTML(status)}</div><div class="issue-stage-cell ${stage.key}" title="${escapeHTML(stage.hint)}">${issueStageBadge(stage)}</div><div class="issue-progress-cell${progressCls}" title="${escapeHTML(progressTitle)}"><b>${escapeHTML(progressText)}</b><span class="issue-progress-track"><i style="width:${trackWidth}%"></i></span></div><div class="issue-actions-cell">${issueActionButtons(i)}</div></div>`;
 }
 
 // The list, runs, approvals and dashboard each reload requirements. Responses
@@ -1043,11 +1051,40 @@ function issueFromForm(){
 // 将完整的仓库链接和克隆地址解析成统一的仓库信息。
 // repoDisplayPath shows host/path for a parsed repository, e.g. github.com/owner/name.
 function repoDisplayPath(info,fallback=''){return info?.provider==='ssh'?(info.project||info.cloneUrl||fallback):info?.webUrl?String(info.webUrl).replace(/^https?:\/\//,''):String(fallback||'')}
-function repoProviderLabel(info){
+function repoProviderLabel(info){if(info?.platform==='gitlab')return 'GitLab';
   const labels={ssh:'Git SSH',http:'Git HTTP',https:'Git HTTPS',github:'GitHub',gongfeng:'工蜂'};
   return labels[info?.provider]||'Git';
 }
+function parseGitLabRepoURL(raw){
+  let s=String(raw||'').trim().replace(/^git clone\s+/i,'').replace(/^['"]|['"]$/g,'');
+  if(!s)return null;
+  if(/^gitlab:/i.test(s)){
+    const rest=s.replace(/^gitlab:/i,'').replace(/^\/\//,'');
+    const first=rest.split('/')[0];
+    s=first.includes('.')?'https://'+rest:'https://gitlab.com/'+rest;
+  }else if(/^(?:gitlab\.com|gitlab\.[^/]+)\//i.test(s)){
+    s='https://'+s;
+  }
+  if(!/^https?:\/\//i.test(s)||/[\s\\]/.test(s))return null;
+  try{
+    const u=new URL(s);
+    if(u.username||u.password)return null;
+    let path=u.pathname.replace(/^\/+|\/+$/g,'');
+    const marker=path.search(/\/(?:-|merge_requests)\//);
+    const hasMarker=marker>=0;
+    if(hasMarker)path=path.slice(0,marker);
+    const host=u.host.toLowerCase();
+    const isGitLab=host==='gitlab.com'||host==='gitlab'||host.startsWith('gitlab.')||host.includes('.gitlab.');
+    if(!isGitLab&&!hasMarker)return null;
+    path=path.replace(/\.git$/i,'').replace(/^\/+|\/+$/g,'');
+    const parts=path.split('/').filter(Boolean);
+    if(parts.length<2||parts.some(part=>part==='.'||part==='..'))return null;
+    const base='https://'+host+'/'+parts.join('/');
+    return {provider:'https',platform:'gitlab',host,project:'gitlab:'+host+'/'+parts.join('/'),name:parts[parts.length-1],cloneUrl:base+'.git',webUrl:base};
+  }catch(_){return null}
+}
 function parseGongfengRepoURL(raw){
+  const gitlabInfo=typeof parseGitLabRepoURL==='function'?parseGitLabRepoURL(raw):null;if(gitlabInfo)return gitlabInfo;
   const sshInfo=globalThis.LoopForgeGitSSH?.(raw);if(sshInfo)return sshInfo;
   if(globalThis.LoopForgeExplicitHTTPClone(raw))return globalThis.LoopForgeGitHTTPRepository(raw);
   const managed=globalThis.LoopForgeGongfengRepository?.(raw,state.data?.gongfengHost);if(managed)return managed;

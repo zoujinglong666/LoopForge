@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -434,7 +435,7 @@ func (r *CatalogRepo) Sandboxes() []domain.SandboxProfile {
 		return isDefaultSandboxID(profile.ID) && !platformSandboxOwner(profile.ProjectID)
 	})
 	for i := range profiles {
-		profiles[i] = platformSandboxProfile(profiles[i])
+		profiles[i] = localNativeOverride(platformSandboxProfile(profiles[i]))
 	}
 	for _, profile := range profiles {
 		if profile.ID == DefaultSandboxProfileID {
@@ -492,7 +493,7 @@ func (r *CatalogRepo) Sandbox(id string) (domain.SandboxProfile, bool) {
 	// stored configuration must not silently switch a run's execution policy.
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		if reserved, err := r.IsReservedSandboxID(id); err == nil && reserved {
-			return GenericDockerSandbox(), true
+			return localNativeOverride(GenericDockerSandbox()), true
 		}
 		return domain.SandboxProfile{}, false
 	}
@@ -503,11 +504,11 @@ func (r *CatalogRepo) Sandbox(id string) (domain.SandboxProfile, bool) {
 		if !platformSandboxOwner(profile.ProjectID) {
 			// A project profile on an installation awaiting migration cannot
 			// replace the platform-wide default.
-			return GenericDockerSandbox(), true
+			return localNativeOverride(GenericDockerSandbox()), true
 		}
 		profile.ID = DefaultSandboxProfileID
 	}
-	return platformSandboxProfile(profile), true
+	return localNativeOverride(platformSandboxProfile(profile)), true
 }
 
 // WorkflowSandbox resolves a stored workflow's sandbox profile for execution.
@@ -552,6 +553,29 @@ func (r *CatalogRepo) IsReservedSandboxID(id string) (bool, error) {
 // Stored platform defaults are projectless, including operator overrides.
 func platformSandboxOwner(projectID string) bool {
 	return projectID == ""
+}
+
+// localNativeOverride lets a local LoopForge installation run every profile
+// through the native process sandbox (bwrap on Linux / seatbelt on macOS)
+// without Docker. Enable with LOOPFORGE_FORCE_NATIVE=1.
+func localNativeOverride(profile domain.SandboxProfile) domain.SandboxProfile {
+	value := strings.ToLower(strings.TrimSpace(os.Getenv("LOOPFORGE_FORCE_NATIVE")))
+	if value != "1" && value != "true" {
+		return profile
+	}
+	profile.Driver = domain.SandboxDriverNative
+	profile.Dockerfile = nil
+	profile.DependencyCache = false
+	profile.Privileged = false
+	profile.NetworkDisabled = false
+	profile.CPUMillicores = 0
+	profile.MemoryMiB = 0
+	profile.StorageMiB = 0
+	if profile.ID == DefaultSandboxProfileID {
+		profile.Name = "本地原生沙箱（WSL / bwrap）"
+		profile.Toolchain = "本地 Node.js、npm、Git、Python 3、Bash（bwrap 隔离）"
+	}
+	return profile
 }
 
 // platformSandboxProfile keeps the built-in generic Docker sandbox shared:

@@ -31,8 +31,8 @@ func publicCatalogTemplates(t *testing.T) map[string]GenericTemplate {
 		}
 		templates[match[1]] = template
 	}
-	if len(templates) != 4 {
-		t.Fatalf("expected four public templates, got %d", len(templates))
+	if len(templates) != 6 {
+		t.Fatalf("expected six public templates, got %d", len(templates))
 	}
 	return templates
 }
@@ -63,7 +63,7 @@ func TestPublicCatalogPassesRunInputToEveryRole(t *testing.T) {
 // its command gate blocks while a checkout has unpushed work.
 func TestPublicCodeSOPsOpenMRBeforeDeliver(t *testing.T) {
 	templates := publicCatalogTemplates(t)
-	for _, id := range []string{GenericBackendDeliveryWorkflowID, GenericFrontendDeliveryWorkflowID, "issue-fix-production"} {
+	for _, id := range []string{GenericBackendDeliveryWorkflowID, GenericFrontendDeliveryWorkflowID, "issue-fix-production", "issue-fix-quick", "requirement-quick"} {
 		template, ok := templates[id]
 		if !ok {
 			t.Fatalf("%s missing", id)
@@ -74,6 +74,19 @@ func TestPublicCodeSOPsOpenMRBeforeDeliver(t *testing.T) {
 		}
 		if got := strings.Join(next["accept"], ","); got != "mr" {
 			t.Errorf("%s: accept leads to %q, want mr", id, got)
+		}
+		if id == "issue-fix-quick" || id == "requirement-quick" {
+			if got := strings.Join(next["implement"], ","); got != "af-preview-build" {
+				t.Errorf("%s: implement leads to %q, want af-preview-build", id, got)
+			}
+		}
+		if got := strings.Join(next["af-preview-build"], ","); got != "accept" {
+			t.Errorf("%s: af-preview-build leads to %q, want accept", id, got)
+		}
+		if id == "generic-backend-delivery" || id == "generic-frontend-delivery" || id == "issue-fix-production" {
+			if got := strings.Join(next["test"], ","); got != "af-preview-build" {
+				t.Errorf("%s: test leads to %q, want af-preview-build", id, got)
+			}
 		}
 		if got := strings.Join(next["mr"], ","); got != "deliver" {
 			t.Errorf("%s: mr leads to %q, want deliver", id, got)
@@ -132,6 +145,111 @@ func TestPublicProductReviewReworksDesign(t *testing.T) {
 		return
 	}
 	t.Fatal("product review node missing")
+}
+
+// Code delivery LOOPs must route review/test REJECT decisions back to the
+// implementation node; without rejectTo the gate degrades rework to a terminal
+// failure and the run stops instead of fixing the findings.
+func TestPublicCodeReviewAndTestReworkImplement(t *testing.T) {
+	templates := publicCatalogTemplates(t)
+	for _, id := range []string{GenericBackendDeliveryWorkflowID, GenericFrontendDeliveryWorkflowID, "issue-fix-production"} {
+		template := templates[id]
+		for _, nodeID := range []string{"review", "test"} {
+			found := false
+			for _, node := range template.Workflow.Nodes {
+				if node.ID != nodeID {
+					continue
+				}
+				found = true
+				if node.RejectTo != "implement" || node.MaxReworks != 2 {
+					t.Errorf("%s %s must rework implement with a budget of 2, got rejectTo=%q maxReworks=%d", id, nodeID, node.RejectTo, node.MaxReworks)
+				}
+			}
+			if !found {
+				t.Errorf("%s %s node missing", id, nodeID)
+			}
+		}
+	}
+}
+
+// The ZenTao quick Bug fix LOOP keeps the direct fix path but requires human
+// acceptance before pushing/opening the MR: implement -> accept -> mr -> deliver.
+func TestPublicQuickIssueFixIsMinimal(t *testing.T) {
+	templates := publicCatalogTemplates(t)
+	template, ok := templates["issue-fix-quick"]
+	if !ok {
+		t.Fatal("issue-fix-quick missing")
+	}
+	var nodeIDs []string
+	acceptApproval := false
+	for _, node := range template.Workflow.Nodes {
+		nodeIDs = append(nodeIDs, node.ID)
+		if node.ID == "accept" && node.Type == "approval" && node.RejectTo == "implement" {
+			acceptApproval = true
+		}
+	}
+	if got := strings.Join(nodeIDs, ","); got != "implement,af-preview-build,accept,mr,deliver" {
+		t.Fatalf("quick template nodes = %q, want implement,af-preview-build,accept,mr,deliver", got)
+	}
+	if !acceptApproval {
+		t.Fatal("quick template accept node must be an approval that can send back to implement")
+	}
+	if got := template.Workflow.Preview; got == nil || !got.Enabled || !got.Static() {
+		t.Fatalf("quick template must enable static preview, got %+v", got)
+	}
+	var edges []string
+	for _, edge := range template.Workflow.Edges {
+		edges = append(edges, edge.Source+"->"+edge.Target)
+	}
+	if got := strings.Join(edges, ","); got != "implement->af-preview-build,af-preview-build->accept,accept->mr,mr->deliver" {
+		t.Fatalf("quick template edges = %q, want implement->af-preview-build,af-preview-build->accept,accept->mr,mr->deliver", got)
+	}
+	for _, agent := range template.Agents {
+		if agent.ID == "issue-fix-quick-implement" && !strings.Contains(agent.Prompt, "直接根据 Bug 描述修改代码") {
+			t.Errorf("quick implement role must fix directly from the Bug description: %q", agent.Prompt)
+		}
+		if agent.ID == "issue-fix-quick-mr" && !strings.Contains(agent.Prompt, "人工验收已通过") {
+			t.Errorf("quick MR role must wait for human acceptance: %q", agent.Prompt)
+		}
+		if agent.ID == "issue-fix-quick-implement" {
+			if !strings.Contains(agent.Prompt, "不要 `git push`") || !strings.Contains(agent.Prompt, "修改范围") {
+				t.Errorf("quick implement role must restrict edits and stop before push: %q", agent.Prompt)
+			}
+			if len(agent.Verification) != 1 || agent.Verification[0].ID != "edit-scope" || agent.Verification[0].Mode != "command" || agent.Verification[0].ExecutionScope != "run" || len(agent.Verification[0].Commands) != 1 || !strings.Contains(agent.Verification[0].Commands[0], "AGENTFLOW_EDIT_SCOPE") {
+				t.Errorf("quick implement role needs the edit-scope gate, got %+v", agent.Verification)
+			}
+		}
+	}
+}
+
+func TestPublicRequirementQuickImplementsAgainstRequirementDocs(t *testing.T) {
+	template, ok := publicCatalogTemplates(t)["requirement-quick"]
+	if !ok {
+		t.Fatal("requirement-quick missing")
+	}
+	var nodeIDs []string
+	for _, node := range template.Workflow.Nodes {
+		nodeIDs = append(nodeIDs, node.ID)
+	}
+	if got := strings.Join(nodeIDs, ","); got != "implement,af-preview-build,accept,mr,deliver" {
+		t.Fatalf("requirement-quick nodes = %q, want implement,af-preview-build,accept,mr,deliver", got)
+	}
+	if got := template.Workflow.Preview; got == nil || !got.Enabled || !got.Static() {
+		t.Fatalf("requirement-quick must enable static preview, got %+v", got)
+	}
+	for _, agent := range template.Agents {
+		if agent.ID == "requirement-quick-implement" {
+			if !strings.Contains(agent.Prompt, "需求文档") || !strings.Contains(agent.Prompt, "需求条目 → 修改文件 → 修改说明 → 验证结果") {
+				t.Errorf("requirement implement role must implement against requirement docs: %q", agent.Prompt)
+			}
+			if !strings.Contains(agent.Prompt, domain.RequirementInputRelPath) {
+				t.Errorf("requirement implement role must read the workspace requirement snapshot: %q", agent.Prompt)
+			}
+			if len(agent.Verification) != 1 || agent.Verification[0].ID != "edit-scope" {
+				t.Errorf("requirement implement role needs the edit-scope gate, got %+v", agent.Verification)
+			}
+		}
+	}
 }
 
 func TestPublicMRGateRequiresTheRunWorkBranchPushed(t *testing.T) {

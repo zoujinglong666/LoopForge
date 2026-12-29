@@ -182,6 +182,17 @@ func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExp
 	if n.RecoveryKind() != "" || n.AwaitingRetryDecision() {
 		return fmt.Errorf("%s", lang.Text("节点执行失败，请先恢复执行", "This step failed; recover the run before approving."))
 	}
+	changedBrowser, browser := e.ensureBrowserVerification(runID, r, n)
+	if browser.Required {
+		if !n.BrowserAcceptanceOpened() || !n.BrowserAcceptanceConfirmed() {
+			if changedBrowser {
+				if err := e.repo.PutRunAtRevision(r, r.Revision); err == nil {
+					e.publish(runID)
+				}
+			}
+			return browserAcceptanceRequiredMessage(lang, n.BrowserAcceptanceOpened())
+		}
+	}
 	wf := workflowForRun(e.repo, r)
 	var routeDecision *domain.RouteDecision
 	if n.GateResult != nil {
@@ -397,6 +408,7 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 			nr.Activity = ""
 			nr.ResumeSessionID = ""
 			nr.GateResult = nil
+			nr.BrowserVerification = nil
 			nr.RouteDecision, nr.SkipReason = nil, ""
 			nr.Error = ""
 			nr.Output = ""
@@ -662,6 +674,7 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 				stale = append(stale, nr.ChildRunID)
 			}
 			nr.Status = "pending"
+			nr.BrowserVerification = nil
 			nr.RouteDecision, nr.SkipReason = nil, ""
 			nr.Error = ""
 			nr.Output = ""

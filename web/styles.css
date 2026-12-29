@@ -270,3 +270,22 @@ input::placeholder,textarea::placeholder{color:var(--muted-2)}
 @media (prefers-reduced-motion:reduce){
   *,*:before,*:after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
+
+/* Frontend browser acceptance gate */
+.browser-acceptance{margin:10px 0;padding:10px 12px;border-radius:10px;border:1px solid var(--hui-border,var(--line));background:var(--hui-soft,var(--panel-2))}
+.browser-acceptance.is-pending{border-color:#d97706;background:color-mix(in srgb,#d97706 10%,var(--panel,var(--bg)))}
+.browser-acceptance.is-opened{border-color:#2563eb;background:color-mix(in srgb,#2563eb 8%,var(--panel,var(--bg)))}
+.browser-acceptance.is-confirmed{border-color:#16a34a;background:color-mix(in srgb,#16a34a 8%,var(--panel,var(--bg)))}
+.browser-acceptance-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:5px}
+.browser-acceptance-badge{font-size:12px;font-weight:700;color:var(--hui-text,var(--text))}
+.browser-acceptance.is-pending .browser-acceptance-badge{color:#b45309}
+.browser-acceptance.is-opened .browser-acceptance-badge{color:#1d4ed8}
+.browser-acceptance.is-confirmed .browser-acceptance-badge{color:#15803d}
+.browser-acceptance-evidence{font-size:12px;color:var(--hui-muted,var(--muted))}
+.browser-acceptance-text{margin:0 0 8px;font-size:13px;line-height:1.55;color:var(--hui-text,var(--text))}
+.req-doc-snapshot{margin:10px 0;border:1px solid var(--hui-border,var(--line));border-radius:10px;background:var(--panel,var(--bg))}
+.req-doc-snapshot>summary{cursor:pointer;padding:9px 12px;font-size:13px;font-weight:600;color:var(--hui-text,var(--text));user-select:none}
+.req-doc-snapshot-body{padding:4px 14px 14px;max-height:420px;overflow:auto;border-top:1px solid var(--hui-border,var(--line))}
+.browser-acceptance-actions{display:flex;flex-wrap:wrap;gap:8px}
+.browser-acceptance-actions button[disabled]{opacity:.55;cursor:not-allowed}
+.ap-buttons button[disabled]{opacity:.55;cursor:not-allowed}

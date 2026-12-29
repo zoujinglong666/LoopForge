@@ -815,6 +815,9 @@ func createDocker(ctx context.Context, id, workspace string, p domain.SandboxPro
 	// after prepareRepository has cloned into this directory. Creating the
 	// container first, then letting git replace the workspace inode, is the
 	// runc 126 "cwd outside mount namespace" failure.
+	if err := prepareReferenceMountDirs(workspace, requirements.ReferenceMounts); err != nil {
+		return nil, err
+	}
 	return &dockerSandbox{id: id, name: dockerContainerName(id), workspace: workspace, profile: p, requirements: requirements, dockerfile: dockerfile, limits: limits, privilegedSetting: setting}, nil
 }
 
@@ -940,6 +943,9 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 		return nil
 	}
 	name, workspace, p := s.name, s.workspace, s.profile
+	if err := ensureReferenceMountTargets(workspace, s.requirements.ReferenceMounts); err != nil {
+		return err
+	}
 	if p.Privileged {
 		if err := checkPrivilegedSandbox(ctx, s.privilegedSetting); err != nil {
 			return err
@@ -1041,6 +1047,12 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 		args = append(args, "--cap-drop=ALL", "--security-opt", "no-new-privileges")
 	}
 	args = append(args, "-v", workspace+":/workspace")
+	referenceArgs, err := dockerReferenceMountArgs(s.requirements.ReferenceMounts)
+	if err != nil {
+		dropEphemeralDockerImage(built)
+		return err
+	}
+	args = append(args, referenceArgs...)
 	if err := ensureDockerGitToolsDirectory(gitTools); err != nil {
 		dropEphemeralDockerImage(built)
 		return err

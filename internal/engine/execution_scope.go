@@ -15,6 +15,8 @@ type executionTarget struct {
 	// Repositories lists every run repository for a Run-scoped target, whose
 	// command reaches them through AGENTFLOW_WORK_BRANCHES.
 	Repositories []domain.RepositoryContext
+	// EditScope is the frozen allowed edit scope exposed as AGENTFLOW_EDIT_SCOPE.
+	EditScope []string
 }
 
 func executionTargetSink(sink runtime.EventSink, target executionTarget) runtime.EventSink {
@@ -45,7 +47,7 @@ func executionTargets(run domain.Run, scope string) ([]executionTarget, error) {
 	scope = normalizeExecutionScope(scope)
 	repositories := run.RepositoryContexts()
 	if scope == domain.ExecutionScopeRun {
-		return []executionTarget{{Scope: scope, Repositories: repositories}}, nil
+		return []executionTarget{{Scope: scope, Repositories: repositories, EditScope: run.ExecutionContext.EditScope}}, nil
 	}
 	if len(repositories) == 0 {
 		return nil, errors.New("逐仓库执行需要 Run 至少绑定一个代码仓库")
@@ -53,7 +55,7 @@ func executionTargets(run domain.Run, scope string) ([]executionTarget, error) {
 	targets := make([]executionTarget, 0, len(repositories))
 	for i := range repositories {
 		rc := repositories[i]
-		targets = append(targets, executionTarget{Scope: scope, Repository: &rc})
+		targets = append(targets, executionTarget{Scope: scope, Repository: &rc, EditScope: run.ExecutionContext.EditScope})
 	}
 	return targets, nil
 }
@@ -101,6 +103,9 @@ func bindExecutionTarget(command string, target executionTarget) string {
 		}
 	} else {
 		b.WriteString("\nexport AGENTFLOW_WORK_BRANCHES=" + shellSingleQuote(workBranchManifest(target.Repositories)))
+	}
+	if len(target.EditScope) > 0 {
+		b.WriteString("\nexport AGENTFLOW_EDIT_SCOPE=" + shellSingleQuote(strings.Join(domain.NormalizeEditScope(target.EditScope), "\n")))
 	}
 	b.WriteString("\n" + command)
 	return b.String()

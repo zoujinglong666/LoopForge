@@ -19,6 +19,60 @@ function withHumanContext(payload){
   const reason=String(payload.reason||'').trim();
   return {...payload, context, reason:reason?`${reason}\n\n人工补充上下文：\n${context}`:context};
 }
+// Frontend projects must be opened and accepted in a browser before a human
+// approval gate can pass. The server enforces the same gate; these helpers
+// mirror its attempt/rework binding for the UI.
+function browserVerificationMatches(bv,nr){
+  return !!bv&&Number(bv.attempt||0)===Number(nr?.attempt||0)&&Number(bv.reworkCount||0)===Number(nr?.reworkCount||0);
+}
+function browserAcceptanceOpened(bv,nr){
+  return !!bv&&browserVerificationMatches(bv,nr)&&!!bv.openedAt;
+}
+function browserAcceptanceConfirmed(bv,nr){
+  return browserAcceptanceOpened(bv,nr)&&!!bv.confirmedAt;
+}
+function browserAcceptancePending(run,nodeId,nr){
+  const bv=nr?.browserVerification;
+  if(!bv||!bv.required)return false;
+  return !browserAcceptanceConfirmed(bv,nr);
+}
+function browserAcceptanceRelevant(run,nodeId,nr){
+  const bv=nr?.browserVerification;
+  if(bv)return !!bv.required;
+  const pv=run?.workflowSnapshot?.preview;
+  return !!(pv&&pv.enabled);
+}
+function requirementDocsSnapshotHTML(run,{open=false}={}){
+  const req=run?.requirement||{};
+  const markdown=String(req.markdown||'').trim();
+  if(!markdown)return '';
+  const docs=Array.isArray(req.documents)?req.documents:[];
+  const meta=[String(req.title||'').trim(),String(req.period||'').trim(),...docs.map(d=>`${d.categoryPath?`${d.categoryPath}/`:''}${d.title} v${d.version}`)].filter(Boolean);
+  const label=meta.length?lfT(`查看需求文档（${meta.join(' · ')}）`,`View requirement document (${meta.join(' · ')})`):lfT('查看需求文档','View requirement document');
+  const rendered=typeof renderRequirementMarkdown==='function'?renderRequirementMarkdown(markdown):`<pre>${escapeHTML(markdown)}</pre>`;
+  return `<details class="req-doc-snapshot"${open?' open':''}><summary data-i18n-data>${escapeHTML(label)}</summary><div class="markdown-body req-doc-snapshot-body" data-req-doc-markdown>${rendered}</div></details>`;
+}
+function browserAcceptancePanelHTML(runId,nodeId,nr,run){
+  if(!runId||!nodeId||nr?.status!=='waiting_approval')return '';
+  if(!browserAcceptanceRelevant(run,nodeId,nr))return '';
+  const bv=nr?.browserVerification;
+  if(bv&&!bv.required)return '';
+  const opened=browserAcceptanceOpened(bv,nr),confirmed=browserAcceptanceConfirmed(bv,nr);
+  const evidence=String(bv?.evidence||'').trim();
+  const openedBy=String(bv?.openedByName||'').trim();
+  const confirmedBy=String(bv?.confirmedByName||'').trim();
+  const formatTime=at=>{const d=new Date(at||'');return Number.isNaN(d.getTime())?'':d.toLocaleString('zh-CN',{hour12:false})};
+  const statusText=confirmed
+    ?lfT(`已完成浏览器验收：${openedBy||'成员'} 打开，${confirmedBy||'成员'} 确认（${formatTime(bv?.confirmedAt)}）。`,`Browser acceptance confirmed: opened by ${openedBy||'a member'} and confirmed by ${confirmedBy||'a member'} (${formatTime(bv?.confirmedAt)}).`)
+    :opened
+    ?lfT(`已打开前端预览（${openedBy||'成员'} · ${formatTime(bv?.openedAt)}）。请在新窗口实际完成浏览器验收后，点击“我已确认浏览器验收通过”。`,'The frontend preview has been opened ('+(openedBy||'a member')+' · '+formatTime(bv?.openedAt)+'). Verify it in the new window, then click “I verified the browser acceptance”.')
+    :lfT('前端项目必须先在浏览器中打开预览并实际验收，之后才能通过人工验收、push/创建 MR 或自动标记禅道 Bug 已修改。','For frontend projects, open the preview in a browser and complete manual acceptance first. Only then can the gate pass, push/create MRs, or auto-resolve ZenTao bugs.');
+  const openLabel=opened?lfT('重新打开前端预览','Reopen frontend preview'):lfT('打开浏览器验收（前端预览）','Open browser acceptance (frontend preview)');
+  const badge=confirmed?lfT('浏览器验收已确认','Browser acceptance confirmed'):opened?lfT('已打开，待确认','Opened — confirmation needed'):lfT('需要浏览器验收','Browser acceptance required');
+  const openBtn=`<button type="button" class="button ghost small" data-browser-open="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${escapeHTML(openLabel)}</button>`;
+  const confirmBtn=opened&&!confirmed?`<button type="button" class="button primary small" data-browser-confirm="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${escapeHTML(lfT('我已确认浏览器验收通过','I verified the browser acceptance'))}</button>`:'';
+  return `<div class="browser-acceptance ${confirmed?'is-confirmed':opened?'is-opened':'is-pending'}" data-browser-acceptance><div class="browser-acceptance-head"><span class="browser-acceptance-badge">${escapeHTML(badge)}</span>${evidence?`<span class="browser-acceptance-evidence" data-i18n-data>${escapeHTML(lfT('检测到前端工程：','Frontend detected: '))}${escapeHTML(evidence)}</span>`:''}</div><p class="browser-acceptance-text" data-i18n-data>${escapeHTML(statusText)}</p><div class="browser-acceptance-actions">${openBtn}${confirmBtn}</div></div>`;
+}
 function reworkTarget(node,nodes,workflow){
   const id=String(node?.rejectTo||'').trim();
   if(!id)return null;
@@ -32,7 +86,9 @@ function waitingActionButtons(runId,nodeId,nr,node,nodes,run=cachedRun(runId),sm
   const target=reworkTarget(node,nodes,run?.workflowSnapshot);
   const rework=target?`<button class="button ghost${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(target.id)}" data-target-name="${escapeHTML(target.name)}" data-i18n-data>${lfT('退回上游「'+escapeHTML(target.name)+'」并重跑后续','Send back to “'+escapeHTML(target.name)+'” and rerun downstream')}</button>`:'';
   const retryLabel=isScriptWorkflowNode(node)?'重试当前节点':'补充信息，重跑当前节点';
-  return `<button class="button primary${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">确认通过，继续下游</button><button class="button ghost${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${retryLabel}</button>${rework}`;
+  const browserPending=browserAcceptancePending(run,nodeId,nr);
+  const approveAttrs=browserPending?` disabled title="${escapeHTML(lfT('请先完成浏览器验收并确认通过','Complete and confirm browser acceptance first'))}"`:'';
+  return `<button class="button primary${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}"${approveAttrs}>确认通过，继续下游</button><button class="button ghost${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${retryLabel}</button>${rework}`;
 }
 // approvalWaitReason 说明人工门禁为什么停下：哪些上一步已完成待检查、确认后继续哪一步、
 // 不通过打回到哪一步，以及节点配置的「确认要求」。中文与 internal/domain/approval_reason.go、
@@ -55,12 +111,30 @@ function approvalWaitReason(run,nodeId){
   if(node.rejectTo)zh+=`；不通过可打回到${zhName(node.rejectTo)}重做`;
   zh+='。';
   if(instructions)zh+=`确认要求：${instructions}`;
+  const editScope=Array.isArray(run?.executionContext?.editScope)?run.executionContext.editScope.filter(Boolean):[];
+  if(editScope.length)zh+=`。允许修改范围：${editScope.join('、')}（范围外修改会被拦截）`;
+  const referencePaths=Array.isArray(run?.executionContext?.referencePaths)?run.executionContext.referencePaths.filter(Boolean):[];
+  if(referencePaths.length)zh+=`。只读参考代码：${referencePaths.join('、')}（只读挂载，不可修改）`;
+  const reqSnap=run?.requirement||{};
+  const reqDocs=Array.isArray(reqSnap.documents)?reqSnap.documents:[];
+  if(reqSnap.title){
+    zh+=`。本次需求：${String(reqSnap.title).trim()}${reqSnap.period?`（${reqSnap.period}）`:''}`;
+    if(reqDocs.length)zh+=`；需求版本：${reqDocs.map(d=>`${d.categoryPath?`${d.categoryPath}/`:''}${d.title} v${d.version}`).join('、')}`;
+    if(reqSnap.acceptance)zh+=`；验收标准：${reqSnap.acceptance}`;
+  }
   let en=`${wfName?`The LOOP “${wfName}”`:'This LOOP'} has a human approval gate at this step`;
   en+=up.length?`: ${up.map(enName).join(', ')} ${up.length>1?'are':'is'} done, and a member with access needs to check the results and approve`:', and a member with access needs to approve';
   en+=down.length?`. Approving continues to ${down.map(enName).join(', ')}`:'. Approving ends the run';
   if(node.rejectTo)en+=`; if it does not pass, send it back to ${enName(node.rejectTo)} to redo`;
   en+='.';
   if(instructions)en+=` Approval requirements: ${instructions}`;
+  if(editScope.length)en+=`. Allowed edit scope: ${editScope.join(', ')} (out-of-scope changes are blocked)`;
+  if(referencePaths.length)en+=`. Read-only reference code: ${referencePaths.join(', ')} (mounted read-only, never editable)`;
+  if(reqSnap.title){
+    en+=`. Requirement: ${String(reqSnap.title).trim()}${reqSnap.period?` (${reqSnap.period})`:''}`;
+    if(reqDocs.length)en+=`; versions: ${reqDocs.map(d=>`${d.categoryPath?`${d.categoryPath}/`:''}${d.title} v${d.version}`).join(', ')}`;
+    if(reqSnap.acceptance)en+=`; acceptance: ${reqSnap.acceptance}`;
+  }
   return lfT(zh,en);
 }
 function approvalArtifactLinksHTML(run,node) {
@@ -109,7 +183,7 @@ function approvalArtifactLinksHTML(run,node) {
 function approvalReviewLinksHTML(run,node){
   const artifacts=approvalArtifactLinksHTML(run,node);
   const hasRepositories=(run?.repositories||[]).length||run?.repository?.repositoryId||run?.repository?.name;
-  const diff=hasRepositories?`<button type="button" class="button ghost small" data-review-diff="${escapeHTML(run.id)}" data-i18n-data>${huiIcon('doc')}${lfT('查看已提交的代码变更','Review committed code changes')}</button>`:'';
+  const diff=hasRepositories?`<button type="button" class="button ghost small" data-review-diff="${escapeHTML(run.id)}" data-i18n-data>${huiIcon('doc')}${lfT('查看 AI 修改了哪些代码','Review changed files & code')}</button>`:'';
   return artifacts||diff?`<div class="approval-review-links">${artifacts}${diff}</div>`:'';
 }
 function bindReviewArtifactActions(root,run) {
@@ -422,8 +496,10 @@ function humanDecisionPanelHTML(runId,nodeId,nr,node,nodes,run=cachedRun(runId))
   if(run&&!run.pauseRequested&&runRecoveryKind(nr))return failedNodeRecoveryCalloutHTML(runId,node||{id:nodeId},nr,{run});
   const field=isScriptWorkflowNode(node)?'':humanContextFieldHTML(nr?.gateResult?.actionRequired||nr?.gateResult?.findings?.length||node?.taskPrompt);
   const buttons=waitingActionButtons(runId,nodeId,nr,node,nodes,run);
+  const browserPanel=browserAcceptancePanelHTML(runId,nodeId,nr,run);
+  const requirementDocs=requirementDocsSnapshotHTML(run);
   const actions=!nodeDecisionBlock(run,nodeId)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${approvalActionScopeHTML(nr,node)}`:''):runReadOnlyHTML(run,nodeId);
-  return `<div class="human-decision" data-human-context-root>${approvalQuestionHTML(nr,run,node,nodeId)}${approvalReviewLinksHTML(run,node)}${actions}${humanGateSectionsHTML(nr)}</div>`;
+  return `<div class="human-decision" data-human-context-root>${approvalQuestionHTML(nr,run,node,nodeId)}${requirementDocs}${approvalReviewLinksHTML(run,node)}${browserPanel}${actions}${humanGateSectionsHTML(nr)}</div>`;
 }
 function failedNodeId(run){
   const nodes=run?.workflowSnapshot?.nodes||[];
@@ -589,7 +665,7 @@ async function passFailedNode(runId,nodeId,fromEl){
   try{
     if(!await afConfirm({title:lfT('确认跳过脚本','Confirm script override'),
       message:lfT(`请先确认「${name}」要求的结果已独立核对。继续会把脚本记为人工跳过，并立即执行下游步骤。`,`Verify the required results for “${name}” before proceeding. This records an override and immediately continues downstream.`),
-      messageData:true,confirmText:lfT('跳过脚本并继续','Skip script and continue'),isDanger:true}))return;
+      messageData:true,confirmText:lfT('跳过脚本并继续','Skip script and continue'),danger: true}))return;
     await api(`/api/runs/${encodeURIComponent(runId)}/pass`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,expected,context:readHumanContext(fromEl)}))});
     toast(lfT('已记录人工跳过，流程继续','Override recorded. The run continues.'),'ok');
     startLiveRun(runId);
@@ -665,7 +741,7 @@ function approvalCalloutHTML(node,nr,nodes,run=state.activeRun){
   const title=turnsExhausted(nr)?'对话轮次已用尽':(gate?.decision==='human'?'等待人工确认':'需要人工判断');
   const actions=!nodeDecisionBlock(run,node?.id)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${approvalActionScopeHTML(nr,node)}`:''):runReadOnlyHTML(run,node?.id);
   const approvalKey=JSON.stringify([node?.id,nr?.attempt||0,nr?.reworkCount||0,gate?.decision||'']);
-  return `<div class="approval-callout human" data-human-context-root data-run-approval="${escapeHTML(approvalKey)}"><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">待确认</span><b class="callout-title">${title}</b><span class="callout-node-name">${lfT('步骤：','Step: ')}<b data-i18n-data>${nodeTitle}</b></span></div></div>${approvalQuestionHTML(nr,run,node,node?.id)}${approvalReviewLinksHTML(run,node)}${actions}${humanGateSectionsHTML(nr)}</div>`;
+  return `<div class="approval-callout human" data-human-context-root data-run-approval="${escapeHTML(approvalKey)}"><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">待确认</span><b class="callout-title">${title}</b><span class="callout-node-name">${lfT('步骤：','Step: ')}<b data-i18n-data>${nodeTitle}</b></span></div></div>${approvalQuestionHTML(nr,run,node,node?.id)}${requirementDocsSnapshotHTML(run)}${approvalReviewLinksHTML(run,node)}${browserAcceptancePanelHTML(run?.id||'',node?.id||'',nr,run)}${actions}${humanGateSectionsHTML(nr)}</div>`;
 }
 async function retryWaitingNode(runId,nodeId,fromEl){
   if(queuedRunActionBlocked(runId))return;
@@ -676,7 +752,7 @@ async function retryWaitingNode(runId,nodeId,fromEl){
   const context=readHumanContext(fromEl);
   try{await requestRunActivation(runId,'retry',withHumanContext({nodeId,reason,context}));const run=await syncRunControlState(runId);toast(runControlToast(run,'已确认重试本节点'),'ok');renderApprovals(true);if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}
 }
-async function declineRetry(runId,nodeId){if(queuedRunActionBlocked(runId))return;if(!await afConfirm({title:'放弃重试确认',message:'确定不重试？本节点将失败，整条 LOOP 停止。',confirmText:'确认不重试',isDanger:true}))return;try{await api(`/api/runs/${runId}/decline-retry`,{method:'POST',body:JSON.stringify({nodeId})});toast('已选择不重试，节点失败','ok');renderApprovals(true);if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
+async function declineRetry(runId,nodeId){if(queuedRunActionBlocked(runId))return;if(!await afConfirm({title:'放弃重试确认',message:'确定不重试？本节点将失败，整条 LOOP 停止。',confirmText:'确认不重试',danger: true}))return;try{await api(`/api/runs/${runId}/decline-retry`,{method:'POST',body:JSON.stringify({nodeId})});toast('已选择不重试，节点失败','ok');renderApprovals(true);if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
 async function pauseRun(runId){
   if(queuedRunActionBlocked(runId))return;
   if(!await afConfirm({title:lfT('暂停运行确认','Pause run'),message:lfT('确定暂停当前运行？正在执行的节点会安全中断，工作区会保留，稍后可补充信息后继续。','Pause this run? Running steps will be safely interrupted and the workspace will be preserved so you can add context and resume later.'),confirmText:lfT('确认暂停','Pause')}))return;
@@ -741,9 +817,63 @@ async function refreshRunSOP(runId){
     toast('已更新为最新 LOOP','ok');
   }catch(e){toast(e.message,'err')}
 }
+async function refreshRunAfterBrowserAcceptance(runId){
+  try{
+    const full=await api(`/api/runs/${encodeURIComponent(runId)}`,{silent:true});
+    if(full?.id){
+      if(state.activeRun?.id===runId)state.activeRun=full;
+      if(state.issueDetailData?.run?.id===runId)state.issueDetailData.run=full;
+      const i=(state.data.runs||[]).findIndex(r=>r.id===runId);
+      if(i>=0)state.data.runs[i]={...state.data.runs[i],...full};
+    }
+  }catch(e){}
+  if($('#approvalsView')?.classList.contains('active'))await renderApprovals(true);
+  if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop');
+  if(state.activeRun?.id===runId&&state.selectedRun===runId)renderRunDetail(state.activeRun);
+}
+async function openBrowserAcceptance(runId,nodeId,fromEl){
+  if(!runId||!nodeId||fromEl?.disabled)return;
+  if(queuedRunActionBlocked(runId))return;
+  const run=cachedRun(runId),nr=run?.nodes?.[nodeId];
+  if(!runAcceptsApproval(run)||(nr&&nr.status!=='waiting_approval'))return toast(lfT('当前节点已不在等待验收状态，请刷新运行。','This step is no longer waiting for acceptance. Refresh the run.'),'err');
+  if(fromEl)fromEl.disabled=true;
+  let win=null;
+  try{win=window.open('about:blank','_blank');if(win){try{win.opener=null}catch{}}}catch{}
+  try{
+    const res=await api(`/api/runs/${encodeURIComponent(runId)}/browser-acceptance/open`,{method:'POST',body:JSON.stringify({nodeId})});
+    if(!res?.url){
+      if(win){try{win.close()}catch{}}
+      toast(lfT('非前端项目无需浏览器验收','This non-frontend project does not need browser acceptance.'),'ok');
+      await refreshRunAfterBrowserAcceptance(runId);
+      return;
+    }
+    if(win)win.location.href=res.url;else window.open(res.url,'_blank','noopener');
+    toast(lfT('已打开前端预览，请在新窗口完成浏览器验收后返回确认','Frontend preview opened. Verify it in the new window, then confirm here.'),'ok');
+    await refreshRunAfterBrowserAcceptance(runId);
+  }catch(e){
+    if(win){try{win.close()}catch{}}
+    toast(e.message,'err');
+  }finally{if(fromEl)fromEl.disabled=false}
+}
+async function confirmBrowserAcceptance(runId,nodeId,fromEl){
+  if(!runId||!nodeId||fromEl?.disabled)return;
+  if(queuedRunActionBlocked(runId))return;
+  const run=cachedRun(runId),nr=run?.nodes?.[nodeId];
+  if(!browserAcceptanceOpened(nr?.browserVerification,nr))return toast(lfT('请先打开前端预览完成浏览器验收','Open the frontend preview before confirming browser acceptance.'),'err');
+  if(fromEl)fromEl.disabled=true;
+  try{
+    if(!await afConfirm({title:lfT('确认浏览器验收通过','Confirm browser acceptance'),message:lfT('请确认你已打开并在浏览器中实际检查了前端预览，页面与交互符合预期。确认后该人工验收节点才能通过，并继续 push、创建 MR 或标记禅道 Bug 已修改。','Confirm you actually opened and checked the frontend preview in a browser and its pages and interactions are acceptable. Only then can this acceptance gate pass and continue to push, create MRs, or resolve ZenTao bugs.'),confirmText:lfT('确认验收通过','Confirm acceptance')}))return;
+    await api(`/api/runs/${encodeURIComponent(runId)}/browser-acceptance/confirm`,{method:'POST',body:JSON.stringify({nodeId})});
+    toast(lfT('已确认浏览器验收通过','Browser acceptance confirmed'),'ok');
+    await refreshRunAfterBrowserAcceptance(runId);
+  }catch(e){toast(e.message,'err')}
+  finally{if(fromEl)fromEl.disabled=false}
+}
 function bindWaitingActions(root){
   if(!root)return;
   bindReviewArtifactActions(root);
+  root.querySelectorAll('[data-browser-open]').forEach(b=>b.onclick=()=>openBrowserAcceptance(b.dataset.browserOpen,b.dataset.node,b));
+  root.querySelectorAll('[data-browser-confirm]').forEach(b=>b.onclick=()=>confirmBrowserAcceptance(b.dataset.browserConfirm,b.dataset.node,b));
   root.querySelectorAll('[data-approve]').forEach(b=>b.onclick=()=>approveRun(b.dataset.approve,b.dataset.node,b));
   root.querySelectorAll('[data-reject]').forEach(b=>b.onclick=()=>rejectRun(b.dataset.reject,b.dataset.node,b));
   root.querySelectorAll('[data-retry-node]').forEach(b=>b.onclick=()=>retryWaitingNode(b.dataset.retryNode,b.dataset.node,b));
@@ -775,10 +905,10 @@ function approvalItems(){
 // /api/bootstrap 不带 runs，首屏单独拉一次，否则徽标要等进了「待我确认」才出现。
 async function preloadApprovalBadge(){try{const runs=await api('/api/runs',{silent:true});if(Array.isArray(runs)){state.data.runs=runs;updateApprovalBadge()}}catch{}}
 async function cancelRunFlow(runId){
-  if(!await afConfirm({title:'取消流程确认',message:'确定取消该流程？取消后将不再出现在待我确认列表，对应需求可重新派发。',confirmText:'确认取消',isDanger:true}))return;
+  if(!await afConfirm({title:'取消流程确认',message:'确定取消该流程？取消后将不再出现在待我确认列表，对应需求可重新派发。',confirmText:'确认取消',danger: true}))return;
   try{await api(`/api/runs/${encodeURIComponent(runId)}/cancel`,{method:'POST'});toast('流程已取消','ok');await renderApprovals()}catch(e){toast(e.message,'err')}
 }
-async function approveRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;const run=cachedRun(runId),node=run?.nodes?.[nodeId];if(!runAcceptsApproval(run)||(node&&(node.status!=='waiting_approval'||runRecoveryKind(node)||turnsExhausted(node))))return toast(lfT('当前节点需要恢复或已经处理。请刷新运行。','This step needs recovery or has already been handled. Refresh the run.'),'err');try{await api(`/api/runs/${encodeURIComponent(runId)}/approve`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,context:readHumanContext(fromEl)}))});toast('已批准，流程继续','ok');await renderApprovals();if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
+async function approveRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;const run=cachedRun(runId),node=run?.nodes?.[nodeId];if(!runAcceptsApproval(run)||(node&&(node.status!=='waiting_approval'||runRecoveryKind(node)||turnsExhausted(node))))return toast(lfT('当前节点需要恢复或已经处理。请刷新运行。','This step needs recovery or has already been handled. Refresh the run.'),'err');if(browserAcceptancePending(run,nodeId,node))return toast(lfT('当前是前端项目，请先打开浏览器预览并确认浏览器验收通过','This is a frontend project. Open the browser preview and confirm browser acceptance first.'),'err');try{await api(`/api/runs/${encodeURIComponent(runId)}/approve`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,context:readHumanContext(fromEl)}))});toast('已批准，流程继续','ok');await renderApprovals();if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
 async function rejectRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;const target=String(fromEl?.dataset?.target||'').trim(),targetName=String(fromEl?.dataset?.targetName||target).trim();if(!target)return toast(lfT('当前节点没有配置上游返工目标','This step has no upstream step to send work back to'),'err');const reason=await afPrompt({title:lfT(`退回上游「${targetName}」重做`,`Send work back to “${targetName}”`),titleData:true,message:lfT(`将重置「${targetName}」及其全部下游节点。请输入返工原因：`,`This resets “${targetName}” and everything after it. Enter the reason:`),messageData:true,defaultValue:lfT('验证未通过，请上游修复后重新提交','Verification failed — fix it upstream and resubmit')});if(reason===null||reason===undefined)return;try{await api(`/api/runs/${runId}/reject`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,targetId:target,reason,context:readHumanContext(fromEl)}))});toast(lfT(`已退回「${targetName}」，开始重跑后续流程`,`Sent back to “${targetName}”. Rerunning downstream`),'ok',undefined,{data:true});await renderApprovals();if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
 function approvalStatusBadgeHTML(paused){
   const [tone,icon,label]=paused?['neutral','pause','已暂停']:['warn','pending-review','待确认'];
@@ -801,7 +931,7 @@ function approvalSelectable(r){
   if(!r||r.status!=='waiting'||!runAcceptsApproval(r))return false;
   const nodeId=waitingNodeId(r),nr=r.nodes?.[nodeId];
   if(nodeDecisionBlock(r,nodeId))return false;
-  return !!nodeId&&nr?.status==='waiting_approval'&&!turnsExhausted(nr)&&!runRecoveryKind(nr);
+  return !!nodeId&&nr?.status==='waiting_approval'&&!turnsExhausted(nr)&&!runRecoveryKind(nr)&&!browserAcceptancePending(r,nodeId,nr);
 }
 function approvalSelectedRuns(items){
   const selection=approvalSelection();

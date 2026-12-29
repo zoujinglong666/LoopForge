@@ -30,7 +30,7 @@ func prepareAssistantCodexInvocation(o assistantEngineInvocationOpts) (assistant
 	if err = os.WriteFile(guard, []byte(assistantCodexGuard), 0o600); err != nil {
 		return assistantCLIInvocation{}, err
 	}
-	argv := []string{o.Bin, "app-server", "-c", `web_search="disabled"`}
+	argv := []string{o.Bin, "app-server", "-c", `web_search="disabled"`, "-c", "analytics.enabled=false"}
 	subagents := !o.ReviewOnly && !o.ReportOnly
 	for _, feature := range codexAssistantDisabledFeatures {
 		if o.Workspace && (feature == "shell_tool" || feature == "unified_exec" || feature == "apply_patch_freeform" || feature == "view_image") {

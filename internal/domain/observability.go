@@ -33,6 +33,11 @@ type TelemetryContext struct {
 	// TAPDID is the external requirement key; local IssueID may differ across imports.
 	TAPDID            string `json:"tapdId,omitempty"`
 	ResponsibleUserID int64  `json:"responsibleUserId,omitempty"`
+	// EditScope freezes the issue's allowed edit scope for every node/gate.
+	EditScope []string `json:"editScope,omitempty"`
+	// ReferencePaths freezes local absolute read-only reference directories
+	// mounted into local WSL/Docker sandboxes for the whole run.
+	ReferencePaths []string `json:"referencePaths,omitempty"`
 	// ClarificationInput records which conclusion was included when dispatch froze the run input.
 	ClarificationInput *ClarificationInput `json:"clarificationInput,omitempty"`
 	// KnowledgeRefs optionally pins the running user's connector bindings for

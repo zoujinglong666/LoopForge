@@ -39,6 +39,27 @@ type Issue struct {
 	// BaseBranch is the legacy API key for an existing work branch to continue.
 	// Empty creates a new work branch from the repository configured main branch.
 	BaseBranch string `json:"baseBranch,omitempty"`
+	// TargetBranch overrides the merge-request target for a per-bug work branch.
+	// It is used by ZenTao automation to keep fixes on a configured non-production
+	// branch instead of the repository default branch.
+	TargetBranch string `json:"targetBranch,omitempty"`
+	// EditScope limits which repository files/directories the AI may change.
+	// Empty means unrestricted. Entries are repository-relative paths or globs.
+	EditScope []string `json:"editScope,omitempty"`
+	// ReferencePaths lists local absolute directories mounted read-only for
+	// the run (for example a local backend checkout used only as reference).
+	ReferencePaths []string `json:"referencePaths,omitempty"`
+	// Requirement references freeze the requirement document or iteration used
+	// by a code-changing run.
+	RequirementDocID        string `json:"requirementDocId,omitempty"`
+	RequirementVersion      int    `json:"requirementVersion,omitempty"`
+	RequirementIterationID  string `json:"requirementIterationId,omitempty"`
+	RequirementTitle        string `json:"requirementTitle,omitempty"`
+	RequirementVersionLabel string `json:"requirementVersionLabel,omitempty"`
+	// MergePolicy controls delivery-merge automation: "" / "mr_only" leaves the
+	// MR for a person, "auto_merge_target" merges it into TargetBranch after a
+	// successful run. Production branches are never auto-merged.
+	MergePolicy string `json:"mergePolicy,omitempty"`
 	// RepositoryBranches selects existing work branches by repository ID. When
 	// provided, it replaces BaseBranch; an unlisted repository creates a new branch.
 	RepositoryBranches map[string]string `json:"repositoryBranches,omitempty"`

@@ -17,6 +17,9 @@ type SandboxRequirements struct {
 	BunFS            bool
 	// RunnerLoginRelay allows Docker Codex account login to reach the host refresh listener.
 	RunnerLoginRelay bool `json:",omitempty"`
+	// ReferenceMounts are local absolute directories mounted read-only into the
+	// sandbox under .agentflow/reference/<name> for the whole run.
+	ReferenceMounts []domain.ReferenceMount
 	// Kept outside the replaceable checkout and set by the workspace owner.
 	dependencyCacheRoot string
 }
@@ -180,9 +183,17 @@ func providerForKind(kind string) Provider {
 func MergeSandboxRequirements(values ...SandboxRequirements) SandboxRequirements {
 	var merged SandboxRequirements
 	seen := map[string]bool{}
+	seenReference := map[string]bool{}
 	for _, value := range values {
 		merged.BunFS = merged.BunFS || value.BunFS
 		merged.RunnerLoginRelay = merged.RunnerLoginRelay || value.RunnerLoginRelay
+		for _, mount := range value.ReferenceMounts {
+			if mount.HostPath == "" || seenReference[mount.HostPath] {
+				continue
+			}
+			seenReference[mount.HostPath] = true
+			merged.ReferenceMounts = append(merged.ReferenceMounts, mount)
+		}
 		states := append([]CLIStateRequirement(nil), value.CLIStates...)
 		for _, state := range states {
 			if state.Directory == "" || seen[state.Directory] {

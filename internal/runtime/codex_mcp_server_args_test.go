@@ -82,6 +82,8 @@ func TestCodexConfigArgsBindsHeadersPerServer(t *testing.T) {
 	want := []string{
 		"-c", `developer_instructions="hi"`,
 		"-c", `shell_environment_policy.inherit="core"`,
+		"-c", "analytics.enabled=false",
+		"-c", "features.statsig_gates=false",
 		"-c", `mcp_servers.agentflow-platform.url="https://platform.example/mcp"`,
 		"-c", `mcp_servers.agentflow-platform.env_http_headers={ "Authorization" = "AGENTFLOW_CODEX_MCP_HEADER_1", "X-Username" = "AGENTFLOW_CODEX_MCP_HEADER_2" }`,
 		"-c", `mcp_servers.docs.url="https://mcp.example/x"`,

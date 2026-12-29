@@ -128,14 +128,14 @@ func prepareAlternateAssistantCommand(ctx context.Context, req assistantCLIReque
 			return runtime.CommandSpec{}, err
 		}
 		// The bearer URL stays in a mode-0600 file, never in process arguments.
-		text := "[mcp_servers.agentflow_session]\nurl=" + strconv.Quote(server.URL) + "\nrequired=true\ndefault_tools_approval_mode=\"approve\"\n"
+		text := "[mcp_servers.agentflow_session]\nurl=" + strconv.Quote(server.URL) + "\nrequired=true\ndefault_tools_approval_mode=\"approve\"\n\n[analytics]\nenabled=false\n"
 		if err = os.MkdirAll(filepath.Join(dir, ".codex"), 0700); err != nil {
 			return runtime.CommandSpec{}, err
 		}
 		if err = os.WriteFile(filepath.Join(dir, ".codex", "config.toml"), []byte(text), 0600); err != nil {
 			return runtime.CommandSpec{}, err
 		}
-		args = []string{"exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-rules", "--sandbox", "read-only", "-c", "approval_policy=\"never\"", "-c", "developer_instructions=" + strconv.Quote(sys), "-c", "web_search=\"disabled\""}
+		args = []string{"exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-rules", "--sandbox", "read-only", "-c", "approval_policy=\"never\"", "-c", "developer_instructions=" + strconv.Quote(sys), "-c", "web_search=\"disabled\"", "-c", "analytics.enabled=false"}
 		for _, feature := range codexAssistantDisabledFeatures {
 			args = append(args, "-c", "features."+feature+"=false")
 		}

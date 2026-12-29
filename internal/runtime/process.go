@@ -72,7 +72,15 @@ func runCommand(cmd *exec.Cmd, sink EventSink, commands ...CommandSpec) (string,
 	if codex != nil {
 		stdout.translate = codex.translate
 	}
-	stderr := &processWriter{output: &buf, mu: &mu, sink: sink, name: "process.stderr", level: "error", observe: command.observeOutput, redact: redact}
+	// CLI stderr often carries harmless warnings (temporary network probes,
+	// model-name notices, deprecation hints). Record it as a warning; a real
+	// executor failure is reported separately by the terminal process event.
+	stderr := &processWriter{output: &buf, mu: &mu, sink: sink, name: "process.stderr", level: "warn", observe: command.observeOutput, redact: redact}
+	// Claude Code prints this notice for any custom Magpie model id even though
+	// the model is passed through unchanged to the API; do not surface a false error.
+	stderr.filter = func(line string) bool {
+		return !strings.Contains(line, "[claude-code:unrecognized_model]")
+	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	// When hooks spawn detached children that inherit stdout/stderr, bound how
 	// long os/exec waits for those inherited descriptors after the direct child

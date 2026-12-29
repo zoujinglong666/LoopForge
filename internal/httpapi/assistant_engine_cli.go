@@ -392,6 +392,7 @@ var codexAssistantDisabledFeatures = []string{
 	"js_repl", "code_mode", "apps", "plugins", "memories", "image_generation",
 	"browser_use", "browser_use_external", "computer_use", "in_app_browser",
 	"tool_suggest", "skill_search", "view_image", "goals", "collab", "sleep_tool", "worktrees",
+	"statsig_gates",
 }
 
 // codexAssistantGuardArgs installs the platform's PreToolUse denial hook.

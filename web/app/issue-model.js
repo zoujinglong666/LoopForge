@@ -6,6 +6,32 @@ function issueProjectWritable(projectId){
   return Number(project.ownerId)===userId||!!project.members?.some(member=>
     Number(member.userId)===userId&&projectMemberRole(member.role)!=='viewer');
 }
+// 禅道联动：需求标题里的 [禅道 Bug #id] 关联一个或多个禅道 Bug。
+function issueZentaoBugIDs(issue){
+  const ids=[];
+  const re=/\[禅道 Bug #([0-9]+)\]/g;
+  let match;
+  const title=String(issue?.title||'');
+  while((match=re.exec(title))){
+    if(!ids.includes(match[1]))ids.push(match[1]);
+  }
+  return ids;
+}
+function issueZentaoResolveState(issue,id){
+  const ops=Array.isArray(issue?.operations)?issue.operations:[];
+  const escaped=String(id).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const needle=new RegExp(`#${escaped}(?!\\d)`);
+  let state='pending';
+  for(const op of ops){
+    const action=String(op?.action||'');
+    if(!action.startsWith('zentao_resolve'))continue;
+    if(!needle.test(String(op?.detail||'')))continue;
+    if(action==='zentao_resolve')state='resolved';
+    else if(action==='zentao_resolve_skipped')state='skipped';
+    else if(action==='zentao_resolve_failed')state='failed';
+  }
+  return state;
+}
 function issueCanClose(issue){
   return issue?.closureAllowed===true&&!issueClarifying(issue.id);
 }

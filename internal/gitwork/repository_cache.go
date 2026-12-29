@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"agentflow/internal/procwatch"
@@ -300,13 +299,13 @@ func lockRepositoryCache(ctx context.Context, dir string) (func(), error) {
 		return nil, err
 	}
 	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN {
+		locked, err := tryLockFile(f)
+		if err != nil {
 			_ = f.Close()
 			return nil, err
+		}
+		if locked {
+			break
 		}
 		select {
 		case <-ctx.Done():
@@ -316,7 +315,7 @@ func lockRepositoryCache(ctx context.Context, dir string) (func(), error) {
 		}
 	}
 	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = unlockFile(f)
 		_ = f.Close()
 	}, nil
 }

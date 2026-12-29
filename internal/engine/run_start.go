@@ -279,7 +279,8 @@ func (e *Engine) startWorkflowDefinitionSeeded(ctx context.Context, wf domain.Wo
 	r := domain.Run{
 		ID: id, WorkflowID: workflowID, WorkflowSnapshot: wf, Status: "running", Input: input,
 		Repository: firstRepository, ExecutionContext: executionContext, Nodes: map[string]*domain.NodeRun{},
-		CreatedAt: now, UpdatedAt: now,
+		Requirement: requirementSnapshotFromContext(ctx),
+		CreatedAt:   now, UpdatedAt: now,
 	}
 	if len(repositories) > 0 {
 		r.Repositories = append([]domain.RepositoryContext(nil), repositories...)

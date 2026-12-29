@@ -98,7 +98,7 @@ async function api(path, options={}) {
     const res = await fetch(path, request);
     const body = await res.json().catch(()=>({}));
     if (!res.ok) {
-      const err=new Error(body.error || `HTTP ${res.status}`);err.code=body.code||'';
+      const err=new Error(body.error || `HTTP ${res.status}`);err.code=body.code||'';err.host=body.host||'';
       if(body.code==='repository_required'&&body.error)toastActions.set(body.error,{label:lfT('绑定仓库','Add repository'),run:()=>typeof openRepositoryModal==='function'&&openRepositoryModal()});
       throw err;
     }
@@ -171,6 +171,7 @@ const AF_CONFIRM_MODAL_HTML=`<div id="confirmModal" class="modal">
       <label id="confirmPromptLabel">请输入信息</label>
       <input type="text" id="confirmPromptInput" class="input" autocomplete="off">
       <textarea id="confirmPromptMultiline" class="input" rows="6" maxlength="65536" hidden></textarea>
+      <select id="confirmPromptSelect" class="select" hidden></select>
     </div>
     <div class="confirm-modal-footer">
       <button type="button" class="button ghost" id="confirmCancelBtn">取消</button>
@@ -185,6 +186,11 @@ function afConfirmModal(){
     host.innerHTML=AF_CONFIRM_MODAL_HTML;
     modal=host.firstElementChild;
     document.body.appendChild(modal);
+  }
+  if(!modal.querySelector('#confirmPromptSelect')){
+    const select=document.createElement('select');
+    select.id='confirmPromptSelect';select.className='select';select.hidden=true;
+    modal.querySelector('#confirmPromptWrap')?.appendChild(select);
   }
   bindConfirmModal(modal);
   return modal;
@@ -318,24 +324,43 @@ function afPrompt(options, defaultVal=''){
     const promptMessage=$('#confirmMessage');
     if(opt.messageData)promptMessage.setAttribute('data-i18n-data','');
     promptMessage.textContent=opt.message||'';
-    const single=$('#confirmPromptInput'),multi=$('#confirmPromptMultiline');
-    const promptInput=opt.multiline?multi:single;
-    single.hidden=!!opt.multiline;
-    multi.hidden=!opt.multiline;
+    const single=$('#confirmPromptInput'),multi=$('#confirmPromptMultiline'),select=$('#confirmPromptSelect');
+    const choices=Array.isArray(opt.options)?opt.options:null;
+    const promptInput=choices?select:(opt.multiline?multi:single);
+    single.hidden=!!choices||!!opt.multiline;
+    multi.hidden=!!choices||!opt.multiline;
+    if(select)select.hidden=!choices;
+    if(select){
+      if(choices){
+        select.innerHTML=choices.map(item=>{
+          const value=typeof item==='object'&&item!==null?String(item.value??''):String(item??'');
+          const label=typeof item==='object'&&item!==null?String(item.label??item.value??''):String(item??'');
+          return `<option value="${escapeHTML(value)}">${escapeHTML(label)}</option>`;
+        }).join('');
+        const first=choices.length?(typeof choices[0]==='object'&&choices[0]!==null?String(choices[0].value??''):String(choices[0]??'')):'';
+        const chosen=opt.defaultValue!==undefined&&opt.defaultValue!==null?String(opt.defaultValue):first;
+        select.value=chosen;
+        if(select.value!==chosen&&choices.length)select.value=first;
+      }else{
+        select.innerHTML='';
+      }
+    }
     const promptLabel=$('#confirmPromptLabel');
     $('#confirmPromptWrap').hidden=false;
     // The label repeats the title when no label is given, so it carries the same user data.
     if(opt.titleData&&!opt.label)promptLabel.setAttribute('data-i18n-data','');
     promptLabel.textContent=opt.label||title;
     promptLabel.htmlFor=promptInput.id;
-    promptInput.value=opt.defaultValue||'';
-    promptInput.placeholder=opt.placeholder||'';
+    if(!choices){
+      promptInput.value=opt.defaultValue||'';
+      promptInput.placeholder=opt.placeholder||'';
+    }
     const okBtn=$('#confirmOkBtn');
     okBtn.textContent=opt.confirmText||'确定';
     okBtn.className=`button ${opt.danger?'danger-btn':'primary'}`;
     $('#confirmCancelBtn').textContent=opt.cancelText||'取消';
     setConfirmIcon(opt.danger?'danger':'info','edit');
-    return {focus:promptInput,select:true,value:isOk=>isOk?promptInput.value:null};
+    return {focus:promptInput,select:!choices,value:isOk=>isOk?promptInput.value:null};
   });
 }
 
@@ -2188,7 +2213,7 @@ function setSettingsSidebarExpanded(expanded,focusToggle=false){
     });
   }
 }
-function viewTitles(){return {management:'设置',collaboration:'AI 工作台',issues:'需求列表',aiSchedules:'定时任务',bots:'通道管理',assistant:'AI 助手',runs:'运行记录',approvals:'待我确认',sops:'流程模板',flow:'流程设计',agents:'角色定义',mcp:'能力资产',rules:'能力资产',skills:'能力资产',knowledge:'我的知识库',sandboxes:'沙箱管理',observability:'统计',projects:'项目配置',projectCredentials:'凭据管理',platform:'平台管理',runners:'执行机器',settings:'个人配置',access:'访问密钥',guide:'访问密钥',evolution:'RSI工作台'}}
+function viewTitles(){return {management:'设置',collaboration:'AI 工作台',issues:'需求列表',requirements:'需求文档',zentao:'禅道列表',aiSchedules:'定时任务',bots:'通道管理',assistant:'AI 助手',runs:'运行记录',approvals:'待我确认',sops:'流程模板',flow:'流程设计',agents:'角色定义',mcp:'能力资产',rules:'能力资产',skills:'能力资产',knowledge:'我的知识库',sandboxes:'沙箱管理',observability:'统计',projects:'项目配置',projectCredentials:'凭据管理',platform:'平台管理',runners:'执行机器',settings:'个人配置',access:'访问密钥',guide:'访问密钥',evolution:'RSI工作台'}}
 // 从流程模板打开的流程设计）按 data-nav-match 高亮它们所属的入口。
 function settingsNavMatches(btn,name){return btn.dataset.view===name||String(btn.dataset.navMatch||'').split(/\s+/).includes(name)}
 const assetTypeGroups={capability:['mcp','rules','skills']};
@@ -2507,7 +2532,7 @@ function switchView(name){
   setSettingsSidebarExpanded(!narrowSettings?isPureManagement:staying?settingsSidebarExpanded():!!prevView&&!isSettingsManagementView(previous));
   $('#managementEntry')?.classList.toggle('active', isPureManagement);
   $('#railSettingsEntry')?.classList.toggle('active', isPureManagement);
-  const noSidebarViews = ['issues', 'approvals', 'observability'];
+  const noSidebarViews = ['issues', 'requirements', 'zentao', 'approvals', 'observability'];
   document.body.classList.toggle('no-sidebar', noSidebarViews.includes(name));
   document.body.classList.toggle('chat-next-active', name==='collaboration');
   if(name==='collaboration'||isPureManagement)mountNativeChat();
@@ -2553,6 +2578,8 @@ function switchView(name){
     refreshRuns(false,true);
   }
   if(name==='issues'){refreshIssues();renderSync();const issueId=new URL(location.href).searchParams.get('issueId');if(issueId)openIssueDetail(issueId)}
+  if(name==='requirements'&&typeof loadRequirementsView==='function')loadRequirementsView();
+  if(name==='zentao'&&typeof loadZentaoView==='function')loadZentaoView();
 
   if(name==='aiSchedules'){renderScheduleJobs();refreshAISchedules()}
   if(name==='bots')loadBots();
@@ -2586,4 +2613,4 @@ function switchView(name){
   if(name==='guide')renderGuide();
   if(name==='flow'){if(!state.workflow?.nodes?.some(n=>n.id===state.selectedNode))state.selectedNode=null;renderWorkflowMeta();renderCanvas();renderProperties();setFlowView('canvas');refreshGenericWorkflowRoles();reloadMissingWorkflowRoles()}
 }
-function renderAll(){renderUserBadge();renderPlatformNav();renderObsTabs();renderProjectSwitcher();renderIssues();renderSOPCatalog();renderWorkflowMeta();renderCanvas();renderProperties();renderAgents();renderAssets();renderMCPManagement();renderRuns();renderSync();renderProjectAdmin();renderDashboard();renderGuide();updateApprovalBadge();if($('#knowledgeView')?.classList.contains('active')&&typeof loadKnowledgeView==='function')loadKnowledgeView();showDirectRunButton($('#flowView').classList.contains('active'))}
+function renderAll(){renderUserBadge();renderPlatformNav();renderObsTabs();renderProjectSwitcher();renderIssues();renderSOPCatalog();renderWorkflowMeta();renderCanvas();renderProperties();renderAgents();renderAssets();renderMCPManagement();renderRuns();renderSync();renderProjectAdmin();renderDashboard();renderGuide();updateApprovalBadge();if($('#knowledgeView')?.classList.contains('active')&&typeof loadKnowledgeView==='function')loadKnowledgeView();if($('#requirementsView')?.classList.contains('active')&&typeof refreshRequirementsProject==='function')refreshRequirementsProject();showDirectRunButton($('#flowView').classList.contains('active'))}

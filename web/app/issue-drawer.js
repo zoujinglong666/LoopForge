@@ -199,7 +199,7 @@ function renderIssueDetailTab(){
   if(!issueProjectWritable(issue.projectId)){
     const writes=['edit-issue','delete-issue','close-issue','reopen-issue','pause-run','resume-run',
       'dispatch-issue','retrigger-issue','rerun-from-here','pass-node','no-sop-bind','no-sop-run',
-      'push-tapd','resync-tapd','sop-assignee','start-clarify','stop-clarify','reclarify','retry-clarify','continue-clarify'];
+      'push-tapd','resync-tapd','zentao-resolve','sop-assignee','start-clarify','stop-clarify','reclarify','retry-clarify','continue-clarify'];
     host.querySelectorAll(writes.map(name=>'[data-'+name+']').join(',')).forEach(control=>{
       control.disabled=true;
       control.title=lfT('此项目仅可查看','Read-only access to this project');
@@ -249,6 +249,7 @@ function renderIssueDetailTab(){
   host.querySelectorAll('[data-sop-assignee] input[type="hidden"]').forEach(input=>input.onchange=()=>setIssueSOPOwner(issue.id, input.closest('[data-sop-assignee]').dataset.sopAssignee, Number(input.value)||0));
   host.querySelectorAll('[data-push-tapd]').forEach(b=>b.onclick=()=>pushIssueToTAPDFromDetail(b.dataset.pushTapd));
   host.querySelectorAll('[data-resync-tapd]').forEach(b=>b.onclick=()=>resyncTAPDIssueById(b.dataset.resyncTapd));
+  host.querySelectorAll('[data-zentao-resolve]').forEach(b=>b.onclick=()=>void resolveIssueZentaoBugs(b.dataset.zentaoResolve||issue.id));
   host.querySelectorAll('[data-reopen-issue]').forEach(b=>b.onclick=()=>reopenDeliveredIssue(b.dataset.reopenIssue));
   host.querySelectorAll('[data-delete-issue]').forEach(b=>b.onclick=()=>deleteIssueById(b.dataset.deleteIssue||issue.id));
   bindIssueDeletionContext(host);
@@ -566,6 +567,55 @@ async function resyncTAPDIssueById(issueId){
     toast(err.message,'err');
   }
 }
+async function resolveIssueZentaoBugs(issueId){
+  const issue=(state.data.issues||[]).find(i=>i.id===issueId)||state.issueDetailData?.issue;
+  if(!issue||issue.id!==issueId)return toast('未找到需求单');
+  const ids=issueZentaoBugIDs(issue);
+  if(!ids.length)return toast('该需求标题未关联禅道 Bug','err');
+  if(!issueProjectWritable(issue.projectId))return toast(lfT('此项目仅可查看','Read-only access to this project'),'err');
+  const bugList=ids.map(id=>'#'+id).join('、');
+  const ok=await afConfirm({
+    title:'标记禅道 Bug 已修改',
+    message:`将把关联的禅道 Bug ${bugList} 标记为“已修改（解决方案：fixed）”。已关闭或已解决的 Bug 会自动跳过；关闭 Bug 必须由你本人在禅道中手动操作，平台不会自动关闭。`,
+    confirmText:'标记已修改',
+  });
+  if(!ok)return;
+  try{
+    const result=await api(`/api/issues/${encodeURIComponent(issueId)}/zentao-resolve`,{method:'POST',body:JSON.stringify({})});
+    const updated=result?.issue;
+    if(updated){
+      const idx=(state.data.issues||[]).findIndex(i=>i.id===issueId);
+      if(idx>=0)state.data.issues[idx]=updated;
+      if(state.issueDetailData?.issue?.id===issueId)state.issueDetailData.issue=updated;
+    }
+    invalidateIssueSnapshots();
+    if(state.issueDetailData?.issue?.id===issueId)renderIssueDetailTab();
+    if(typeof renderIssues==='function')renderIssues();
+    const message=result?.message||'禅道 Bug 联动已更新';
+    toast(message,result?.ok===false?'err':'ok');
+  }catch(err){
+    toast(err.message||'标记禅道 Bug 已修改失败','err');
+  }
+}
+function issueZentaoSection(issue){
+  const ids=issueZentaoBugIDs(issue);
+  if(!ids.length)return '';
+  const writable=issueProjectWritable(issue.projectId);
+  const stateLabel={resolved:'已标记已修改',skipped:'已关闭/已解决 · 跳过',failed:'上次标记失败',pending:'待标记已修改'};
+  const stateTone={resolved:'success',skipped:'neutral',failed:'danger',pending:'warn'};
+  const chips=ids.map(id=>{
+    const st=issueZentaoResolveState(issue,id);
+    return `<span class="hui-badge" data-tone="${stateTone[st]||'neutral'}" data-size="sm" title="${escapeHTML(stateLabel[st]||'')}"><span class="hui-badge-label">禅道 #${escapeHTML(id)} · ${escapeHTML(stateLabel[st]||'')}</span></span>`;
+  }).join('');
+  const button=writable?`<button type="button" class="button ghost small" data-zentao-resolve="${escapeHTML(issue.id)}">标记已修改（解决）</button>`:'';
+  return `<section class="issue-zentao-section" aria-label="关联禅道 Bug">
+    <div class="issue-zentao-head">
+      <div><b>关联禅道 Bug</b><span class="issue-zentao-hint">仅调用禅道“解决（fixed）”，不会关闭 Bug；关闭需你在禅道手动操作。</span></div>
+      ${button}
+    </div>
+    <div class="issue-zentao-chips">${chips}</div>
+  </section>`;
+}
 function issueProgressActionsHTML(issue,run,{includeIssueActions=false}={}){
   const writable=issueProjectWritable(issue.projectId);
   const workflowActions=[],logActions=[],issueActions=[];
@@ -699,7 +749,8 @@ function overviewPane(issue,data){
   const actionRegion=`<div class="issue-outcome-actions" role="group" aria-label="${lfT('需求操作','Requirement actions')}">${actions}</div>`;
   const banner=ch?`<div class="issue-outcome conv-outcome ${escapeHTML(ch.tone)}"><span class="conv-outcome-kicker">对话交付</span><b>${escapeHTML(ch.label)}</b><p>${escapeHTML(ch.hint||'')}</p>${actionRegion}</div>`
     :`<div class="issue-outcome ${out.key}"><b>${escapeHTML(out.title)}</b><p>${escapeHTML(out.body)}</p>${actionRegion}</div>`;
-  const facts=`<h3>${lfT('需求信息','Requirement information')}</h3><div class="detail-grid">${drawerFact('责任人',escapeHTML(issueAssigneeName(issue)||'未指定'))}${drawerFact('优先级',issuePriorityLabel(issue.priority))}${drawerFact('来源',issueSourceLabel(issue))}${metricsIssueSource(issue)==='local'?drawerFact(lfT('统计关联 TAPD','TAPD reporting link'),escapeHTML(issue.tapdId||lfT('未绑定（仍参与统计）','Unbound (still counted)'))):''}${drawerFact('触发方式',escapeHTML(issueTriggerLabel(issue,data,convo)))}${drawerFact('关联 LOOP',convo?lfT('无 · 对话里直接改代码','None · edit directly in chat'):(issueWithoutSOP(issue)?'不使用 LOOP':escapeHTML(workflow?.name||'未关联')))}${drawerFact('代码仓库',escapeHTML(repo?.name||'未绑定'))}${convo?drawerFact('工作分支',escapeHTML(conversationWorkBranchNames(issue,data)||'—')):drawerFact('继续开发分支',escapeHTML(storedIssueWorkBranch(issue)||lfT('自动新建','Create a new branch')))}</div>`;
+  const requirementLabel=String(issue.requirementTitle||'').trim()?`${issue.requirementTitle}${issue.requirementVersionLabel?` · ${issue.requirementVersionLabel}`:''}`:'';
+  const facts=`<h3>${lfT('需求信息','Requirement information')}</h3><div class="detail-grid">${drawerFact('责任人',escapeHTML(issueAssigneeName(issue)||'未指定'))}${drawerFact('优先级',issuePriorityLabel(issue.priority))}${drawerFact('来源',issueSourceLabel(issue))}${metricsIssueSource(issue)==='local'?drawerFact(lfT('统计关联 TAPD','TAPD reporting link'),escapeHTML(issue.tapdId||lfT('未绑定（仍参与统计）','Unbound (still counted)'))):''}${drawerFact('触发方式',escapeHTML(issueTriggerLabel(issue,data,convo)))}${drawerFact('关联 LOOP',convo?lfT('无 · 对话里直接改代码','None · edit directly in chat'):(issueWithoutSOP(issue)?'不使用 LOOP':escapeHTML(workflow?.name||'未关联')))}${requirementLabel?drawerFact(lfT('关联需求文档','Requirement document'),escapeHTML(requirementLabel)):''}${drawerFact('代码仓库',escapeHTML(repo?.name||'未绑定'))}${convo?drawerFact('工作分支',escapeHTML(conversationWorkBranchNames(issue,data)||'—')):drawerFact('继续开发分支',escapeHTML(storedIssueWorkBranch(issue)||lfT('自动新建','Create a new branch')))}</div>`;
   const description=issue.description?`<div class="markdown-body">${renderRequirementMarkdown(issue.description)}</div>`:'';
   const attachments=Array.isArray(data.attachments)?data.attachments:[];
   const legacyImages=(data.images||[]).map(image=>({
@@ -783,7 +834,7 @@ function overviewPane(issue,data){
   </section>`;
 
   const content=description||gallery?`<div class="detail-desc issue-description">${description}${gallery}</div>`:'';
-  return `<div class="detail-section">${banner}${facts}${issueBreakdownSection(issue)}${content}${htmlProtoSection}${attachmentsBox}${clarificationOverviewCard(issue)}</div>`;
+  return `<div class="detail-section">${banner}${facts}${issueBreakdownSection(issue)}${issueZentaoSection(issue)}${content}${htmlProtoSection}${attachmentsBox}${clarificationOverviewCard(issue)}</div>`;
 }
 // The parent, children and prerequisites of a requirement, each one click
 // away, with what still blocks it.
@@ -1195,6 +1246,7 @@ function acceptancePane(issue,data){
     return `<div class="detail-section"><h3>验收方式<span class="sub">对话需求没有 LOOP 验收门禁</span></h3><div class="detail-desc">${mrs?'在 MR 里评审，合入默认分支后需求自动完成。':String(issue.status||'').toLowerCase()==='in_review'?'改动已直推到共享分支，确认没问题后关闭需求即完成验收。':'在对话里提交 MR 后，评审合入即完成验收。'}</div>${mrs?`<div class="issue-outcome-actions">${mrs}</div>`:''}</div>`;
   }
   if(!run)return '<div class="detail-empty">尚未执行，暂无验收信息。</div>';
+  const requirementDocs=typeof requirementDocsSnapshotHTML==='function'?requirementDocsSnapshotHTML(run,{open:true}):'';
   const wf=run.workflowSnapshot||(state.data.workflows||[]).find(w=>w.id===run.workflowId);
   const nodes=wf?.nodes||[];
   const gates=nodesInExecutionOrder(wf).map(n=>{const nr=runNodeForDisplay(run,run.nodes?.[n.id]),agent=(state.data.agents||[]).find(a=>a.id===n.agentId),verif=roleGates(agent);const isApproval=n.type==='approval';const manual=verif.some(g=>g.mode==='manual');const commands=verif.filter(g=>g.mode==='command');let verdict='—';
@@ -1206,7 +1258,7 @@ function acceptancePane(issue,data){
     return {name:n.name||n.id,status:nr.status||'pending',verdict,commands:commands.length,manual,rejectTo:n.rejectTo,nodeId:n.id,nr,node:n};
   });
   const rows=gates.map(g=>`<div class="node-progress-row"><span class="node-name">${escapeHTML(g.name)}</span><span class="pill">${g.commands} 项命令 · ${g.manual?'需人工':''}${g.rejectTo?' · 可打回':''}</span><div style="flex:1"></div><span class="status ${g.status}">${escapeHTML(g.verdict)}</span></div>${g.status==='waiting_approval'?humanDecisionPanelHTML(run.id,g.nodeId,g.nr,g.node,nodes):''}`).join('');
-  return `<div class="detail-section"><h3>验收门禁<span class="sub">节点自动验证与人工门禁，失败可打回指定节点</span></h3>${rows||'<div class="detail-empty">该流程没有配置验证门禁</div>'}</div>`;
+  return `<div class="detail-section">${requirementDocs}<h3>验收门禁<span class="sub">节点自动验证与人工门禁，失败可打回指定节点</span></h3>${rows||'<div class="detail-empty">该流程没有配置验证门禁</div>'}</div>`;
 }
 function formatActivityTime(ts){
   const d=new Date(ts);
@@ -1222,7 +1274,7 @@ function activityEventLabel(type){
   }[type]||String(type||'').replace(/^node\./,'节点 · ').replace(/^run\./,'运行 · '));
 }
 function issueOperationLabel(action){
-  return {create:'创建需求',update:'编辑需求',close:'关闭需求',reopen:'重新打开',dispatch:'触发 LOOP'}[action]||action||'操作';
+  return {create:'创建需求',update:'编辑需求',close:'关闭需求',reopen:'重新打开',dispatch:'触发 LOOP',zentao_resolve:'禅道标记已修改',zentao_resolve_skipped:'禅道标记已修改（跳过）',zentao_resolve_failed:'禅道标记已修改失败'}[action]||action||'操作';
 }
 // 聊天 Bot 发起的操作：actor 仍是执行所用的平台账号，这里补出是哪个 IM 用户发起的。
 // 渠道报了显示名就用名字，没报（企业微信、飞书只给 ID）就用 ID，后面的平台账号本身带真名。

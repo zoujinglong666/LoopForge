@@ -63,6 +63,16 @@ type Engine struct {
 	// branch with their head commits, for mode=mr gates. Nil cannot verify.
 	FindBranchMRsInto func(domain.BranchMRQuery) ([]domain.DeliveryMR, error)
 
+	// AutoMergeDeliveryMR merges one delivery MR only when an issue explicitly
+	// selected the non-production "auto_merge_target" policy. Callers must still
+	// reject production targets before asking the host to merge.
+	AutoMergeDeliveryMR func(ctx context.Context, userID int64, issueID, sourceBranch string, mr domain.DeliveryMR) error
+
+	// AutoResolveZentaoBugs marks ZenTao bugs linked from the issue title as
+	// resolved (resolution=fixed) after a top-level LOOP run succeeds and
+	// delivers the issue. It never closes ZenTao bugs.
+	AutoResolveZentaoBugs func(ctx context.Context, issueID string) error
+
 	// knowledgeExecutor resolves user-owned Connectors and builds L0 catalogs.
 	knowledge *knowledge.Executor
 

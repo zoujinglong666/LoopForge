@@ -366,6 +366,7 @@ type runRow struct {
 	Repository         []byte     `gorm:"column:repository;type:json"`
 	Snapshot           []byte     `gorm:"column:snapshot;type:json"`
 	ExecutionContext   []byte     `gorm:"column:execution_context;type:json"`
+	Requirement        []byte     `gorm:"column:requirement;type:json"`
 	UsageJSON          []byte     `gorm:"column:usage_json;type:json"`
 	ToolCalls          int        `gorm:"column:tool_calls"`
 	TelemetrySequence  int64      `gorm:"column:telemetry_sequence"`

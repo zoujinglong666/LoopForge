@@ -6,12 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
-	"syscall"
-
-	"golang.org/x/sys/unix"
 )
 
 // reviewSnapshot exposes only the repository's local object files
@@ -135,7 +130,7 @@ func createReviewSnapshot(ctx context.Context, workspace *os.Root, source, targe
 }
 
 func readReviewObjectDir(workspace *os.Root, path string) ([]os.DirEntry, error) {
-	file, err := workspace.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := workspace.OpenFile(path, os.O_RDONLY|reviewOpenFlags, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +148,7 @@ func isReviewObjectName(prefix, file string, size int) bool {
 }
 
 func snapshotReviewObject(workspace *os.Root, source, target string, remaining *int64) error {
-	file, err := workspace.OpenFile(source, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := workspace.OpenFile(source, os.O_RDONLY|reviewOpenFlags, 0)
 	if err != nil {
 		return err
 	}
@@ -162,11 +157,8 @@ func snapshotReviewObject(workspace *os.Root, source, target string, remaining *
 	if err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("invalid Git object file")
 	}
-	if runtime.GOOS == "linux" {
-		fdPath := "/proc/self/fd/" + strconv.FormatUint(uint64(file.Fd()), 10)
-		if err := unix.Linkat(unix.AT_FDCWD, fdPath, unix.AT_FDCWD, target, unix.AT_SYMLINK_FOLLOW); err == nil {
-			return nil
-		}
+	if err := linkReviewObject(file, target); err == nil {
+		return nil
 	}
 	if info.Size() > *remaining {
 		return fmt.Errorf("Git object snapshot exceeds the workspace review limit")

@@ -28,11 +28,12 @@ const assistantDefaultModel = "default"
 const assistantChatDefaultModel = assistantSponsoredModel
 
 type assistantModel struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Family  string   `json:"family"`
-	Credits string   `json:"credits"`
-	Efforts []string `json:"efforts"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Family        string   `json:"family"`
+	Credits       string   `json:"credits"`
+	ContextWindow int64    `json:"contextWindow,omitempty"`
+	Efforts       []string `json:"efforts"`
 	// Engine is set for models that run on a CLI other than CodeBuddy.
 	Engine string `json:"engine,omitempty"`
 }

@@ -43,6 +43,10 @@
   <link rel="stylesheet" href="/app/flow-canvas.css?v=20261207approver-roles">
   <link rel="stylesheet" href="/app/assistant-settings.css">
   <link rel="stylesheet" href="/preferences.css">
+  <link rel="stylesheet" href="/app/zentao.css?v=20261229d">
+  <link rel="stylesheet" href="/vendor/toastui-editor/toastui-editor.css">
+  <link rel="stylesheet" href="/vendor/toastui-editor/toastui-editor-dark.css">
+  <link rel="stylesheet" href="/app/requirements.css?v=20261229b">
   <link rel="stylesheet" href="/app/issues-list.css">
   <link rel="stylesheet" href="/app/requirement-wizard.css?v=20261116nosop">
   <link rel="stylesheet" href="/app/assets-harness.css">
@@ -99,6 +103,18 @@
       <button class="rail-btn nav" data-view="issues" data-tooltip="需求列表" aria-label="需求列表">
         <svg class="agent-icon harness-icon" data-icon="form" data-icon-motion="idle" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8h8"/><path class="form-fields" d="M8 12h8M8 16h5"/></svg>
         <span class="rail-label">需求列表</span>
+      </button>
+
+      <!-- 3.4 需求文档 -->
+      <button class="rail-btn nav" data-view="requirements" data-tooltip="需求文档" aria-label="需求文档">
+        <svg class="agent-icon harness-icon" data-icon="book" data-icon-motion="idle" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span class="rail-label">需求文档</span>
+      </button>
+
+      <!-- 3.5 禅道列表 -->
+      <button class="rail-btn nav" data-view="zentao" data-tooltip="禅道列表" aria-label="禅道列表">
+        <svg class="agent-icon harness-icon" data-icon="form" data-icon-motion="idle" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="15" rx="3"/><path d="M9 5V3M15 5V3"/><path d="M9 10h6M9 14h4"/></svg>
+        <span class="rail-label">禅道列表</span>
       </button>
 
       <!-- 4. 待我确认 (带审批徽标) -->
@@ -406,6 +422,29 @@
       <div id="runsDetailSection" class="runs-detail-section" hidden>
         <div id="runDetail" class="panel run-detail"><div class="empty-properties"><div>◷</div><b>选择一条记录</b><p>日志、产物和节点细节会显示在这里。</p></div></div>
       </div>
+    </section>
+
+    <!-- 需求文档中心 -->
+    <section id="requirementsView" class="view page-view rd-view">
+      <div class="page-heading" hidden style="display:none"></div>
+      <div id="requirementsRoot"></div>
+    </section>
+
+    <!-- 禅道 Bug 列表与任务分配 -->
+    <section id="zentaoView" class="view page-view">
+      <div class="page-heading zt-heading">
+        <div>
+          <p class="eyebrow">外部缺陷</p>
+          <h1>禅道列表</h1>
+          <p>从禅道获取 Bug 列表，勾选后指定项目、仓库、分支与 Bug 修复 LOOP，一键创建需求并派发自动修复。</p>
+        </div>
+        <div class="heading-actions">
+          <button id="ztImportGitlab" class="button primary" type="button">导入 GitLab 项目</button>
+          <button id="ztRefresh" class="button ghost" type="button">刷新</button>
+          <button id="ztToggleSettings" class="button ghost" type="button">禅道连接设置</button>
+        </div>
+      </div>
+      <div id="zentaoRoot"></div>
     </section>
 
     <!-- 待我处理 -->
@@ -1473,6 +1512,7 @@
         <label id="confirmPromptLabel">请输入信息</label>
         <input type="text" id="confirmPromptInput" class="input" autocomplete="off">
         <textarea id="confirmPromptMultiline" class="input" rows="6" maxlength="65536" hidden></textarea>
+        <select id="confirmPromptSelect" class="select" hidden></select>
       </div>
       <div id="rerunFromNodeFields" class="confirm-prompt-wrap" hidden>
         <p id="rerunFromNodeHint" class="rerun-node-hint">会保留该节点之前的上游结果，从所选节点及其下游重跑。</p>
@@ -1500,12 +1540,16 @@
     </div>
   </div>
   <div id="revisionModal" class="modal"><div class="modal-card revision-card"><button type="button" class="modal-close" id="revisionClose">×</button><div class="wizard-head"><div><p class="eyebrow">版本历史</p><h2 id="revisionTitle">版本历史</h2><p>对比上一版并回退。回退会生成新版本，不会改已经跑完的记录。</p></div></div><div id="revisionList" class="revision-list"></div><pre id="revisionDiff" class="revision-diff">选择一个历史版本查看差异。</pre><div class="wizard-actions"><button type="button" class="button ghost" id="revisionClose2">关闭</button><button type="button" class="button primary" id="revisionRestore" disabled>回退到此版本</button></div></div></div>
-  <script src="/app.js"></script>
+  <script src="/app.js?v=20261228b"></script>
+  <script src="/app/zentao.js?v=20261229d"></script>
+  <script src="/vendor/toastui-editor/toastui-editor.js"></script>
+  <script src="/vendor/toastui-editor/i18n-zh-cn.js"></script>
+  <script src="/app/requirements.js?v=20261229b"></script>
   <script src="/app/assistant-models.js"></script>
-  <script src="/app/access.js"></script>
+  <script src="/app/access.js?v=20261228d"></script>
   <script src="/app/dashboards.js"></script>
   <script src="/app/sops.js?v=20261204readonly"></script>
-  <script src="/app/issue-model.js"></script>
+  <script src="/app/issue-model.js?v=20261229d"></script>
   <script src="/app/projects.js"></script>
   <script src="/app/project-credentials.js"></script>
   <script src="/app/github-connect.js"></script>
@@ -1518,7 +1562,7 @@
   <script src="/app/hui-upload.js"></script>
   <script src="/app/hui-tooltip.js"></script>
   <script src="/app/git-ssh.js"></script>
-  <script src="/app/issues.js"></script>
+  <script src="/app/issues.js?v=20261229d"></script>
   <script src="/app/issue-bulk-delete.js"></script>
   <script src="/app/sync-schedule.js"></script>
   <script src="/app/shared-schedules.js"></script>
@@ -1549,7 +1593,7 @@
   <script src="/app/obs-charts.js"></script>
   <script src="/app/observability.js"></script>
   <script src="/app/observability-dashboard.js"></script>
-  <script src="/app/issue-drawer.js"></script>
+  <script src="/app/issue-drawer.js?v=20261229d"></script>
   <script src="/app/revisions.js?v=20261126publish"></script>
   <script src="/app/harness-motion.js"></script>
   <script src="/app/hover-ink.js"></script>

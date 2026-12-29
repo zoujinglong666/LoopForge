@@ -634,6 +634,11 @@ func publicRun(run domain.Run, summary bool, languages ...locale.Language) domai
 		run.Telemetry = nil
 		run.Events = nil
 		run.Logs = nil
+		if run.Requirement != nil {
+			req := *run.Requirement
+			req.Markdown = ""
+			run.Requirement = &req
+		}
 		run.WorkflowSnapshot = domain.WorkflowDefinition{ID: run.WorkflowSnapshot.ID, Name: run.WorkflowSnapshot.Name, CollaborationMode: run.WorkflowSnapshot.CollaborationMode}
 		run.Input = clipRunText(run.Input, 500)
 		return run

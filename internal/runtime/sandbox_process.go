@@ -170,7 +170,11 @@ func probeNativeSandbox(driver, binary string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	sandbox := processSandbox{workspace: workspace, driver: driver, binary: binary}
-	cmd, err := sandbox.command(ctx, CommandSpec{Argv: []string{"/usr/bin/true"}, OwnProcessGroup: true}, nil)
+	trueBinary, err := exec.LookPath("true")
+	if err != nil {
+		trueBinary = "/usr/bin/true"
+	}
+	cmd, err := sandbox.command(ctx, CommandSpec{Argv: []string{trueBinary}, OwnProcessGroup: true}, nil)
 	return err == nil && cmd.Run() == nil
 }
 
@@ -180,6 +184,14 @@ func createProcessSandbox(driver, requiredOS, osName, binaryName, id, workspace 
 	binary, err := processSandboxBinary(driver, requiredOS, osName, binaryName)
 	if err != nil {
 		return nil, err
+	}
+	if len(requirements.ReferenceMounts) > 0 {
+		if driver != "bwrap" {
+			return nil, fmt.Errorf("只读参考代码仅支持本机 WSL (bwrap) 或 Docker 沙箱，当前沙箱不支持")
+		}
+		if err := prepareReferenceMountDirs(workspace, requirements.ReferenceMounts); err != nil {
+			return nil, err
+		}
 	}
 	return &processSandbox{id: id, workspace: workspace, driver: driver, profile: profile, requirements: requirements, binary: binary}, nil
 }
@@ -650,6 +662,61 @@ func bwrapChdir(args []string, dir string) []string {
 	return out
 }
 
+func bwrapPathContains(parent, child string) bool {
+	if strings.TrimSpace(parent) == "" || strings.TrimSpace(child) == "" {
+		return false
+	}
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// bwrapMaskHostPaths hides host data outside the current run: Windows mounts
+// expose unrelated source trees, and the workspace parent holds sibling runs
+// whose code and artifacts must not leak into this one. The workspace itself is
+// bound writable right after these tmpfs mounts, so only that tree stays visible.
+func bwrapMaskHostPaths(args []string, workspace, conversation string) []string {
+	for _, hidden := range []string{"/mnt"} {
+		if _, err := os.Stat(hidden); err != nil {
+			continue
+		}
+		if bwrapPathContains(hidden, workspace) || bwrapPathContains(hidden, conversation) {
+			continue
+		}
+		// Mask each Windows/WSLg mount instead of all of /mnt: WSL points
+		// /etc/resolv.conf at /mnt/wsl/resolv.conf, and hiding /mnt breaks DNS
+		// inside the sandbox.
+		for _, mount := range bwrapHostMaskPaths(hidden) {
+			args = append(args, "--tmpfs", mount)
+		}
+	}
+	parent := filepath.Dir(workspace)
+	if parent != "/" && parent != workspace && parent != "/tmp" &&
+		!bwrapPathContains(parent, conversation) {
+		args = append(args, "--tmpfs", parent)
+	}
+	return args
+}
+
+// bwrapHostMaskPaths lists the host mount children to hide while keeping
+// /mnt/wsl visible so the sandboxed /etc/resolv.conf symlink still resolves.
+func bwrapHostMaskPaths(mnt string) []string {
+	entries, err := os.ReadDir(mnt)
+	if err != nil {
+		return nil
+	}
+	paths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Name() == "wsl" {
+			continue
+		}
+		paths = append(paths, filepath.Join(mnt, entry.Name()))
+	}
+	return paths
+}
+
 func bwrapArgsCommand(workspace string, requirements SandboxRequirements) ([]string, error) {
 	root, err := filepath.Abs(workspace)
 	if err != nil {
@@ -659,14 +726,24 @@ func bwrapArgsCommand(workspace string, requirements SandboxRequirements) ([]str
 		"--die-with-parent", "--new-session",
 		"--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
 		"--ro-bind", "/", "/",
+	}
+	args = bwrapMaskHostPaths(args, root, requirements.ConversationRoot)
+	args = append(args,
 		// The private /tmp comes before the workspace bind, or it would hide a
 		// workspace under the host /tmp.
 		"--tmpfs", "/tmp",
 		"--bind", root, root,
+	)
+	referenceArgs, err := bwrapReferenceMountArgs(root, requirements.ReferenceMounts)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, referenceArgs...)
+	args = append(args,
 		"--chdir", root,
 		"--proc", "/proc",
 		"--dev-bind", "/dev", "/dev",
-	}
+	)
 	if conversation := requirements.ConversationRoot; conversation != "" {
 		// Same layout as the Docker workspace: the native CLI keeps its HOME
 		// and cwd (<root>/ws, here the run workspace) across both modes.
