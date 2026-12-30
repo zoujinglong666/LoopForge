@@ -23,6 +23,7 @@
 .rd-brand b { font-weight: 680; letter-spacing: -.01em; }
 .rd-segmented { flex: none; }
 .rd-top-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.rd-error-text[hidden] { display: none !important; }
 .rd-error-text {
   margin: 0;
   padding: 9px 14px;

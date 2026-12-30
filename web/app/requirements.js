@@ -190,11 +190,11 @@
   }
 
   async function fetchBranches() {
-    if (!RD.repoId) { RD.branches = []; RD.branchesRepo = ''; RD.branch = ''; return }
+    if (!RD.repoId) { RD.branches = []; RD.branchesRepo = ''; RD.branch = ''; updateBranchControls(); return }
     if (RD.branchesRepo === RD.repoId && RD.branches.length) return
     RD.branchesLoading = true
     RD.branchesError = ''
-    render()
+    updateBranchControls()
     try {
       const data = await api(`/api/repositories/${encodeURIComponent(RD.repoId)}/branches`, { silent: true })
       RD.branches = Array.isArray(data?.branches) ? data.branches : []
@@ -208,8 +208,8 @@
       RD.branchesError = err.message || '读取远程分支失败'
     } finally {
       RD.branchesLoading = false
+      updateBranchControls()
     }
-    render()
   }
 
   function normalizeCategoryPath(raw) {
@@ -403,16 +403,47 @@
     return `<div class="rd-result"><span class="hui-badge" data-size="sm" data-tone="${RD.result.error ? 'error' : 'success'}">${RD.result.error ? '派发失败' : '已派发'}</span><span>${esc(RD.result.error || (`需求 ID：${RD.result.issueId}${RD.result.runId ? ` · 运行 ID：${RD.result.runId}` : ''}`))}</span>${RD.result.issueId ? `<button type="button" class="button ghost small" data-rd-open-issues>${icon('send')}前往需求列表查看进度</button>` : ''}</div>`
   }
 
+  function branchSelectOptionsHTML() {
+    if (RD.branchesLoading) return '<option value="">正在读取远程分支…</option>'
+    if (RD.branches.length) {
+      return RD.branches.map((b) => `<option value="${esc(b)}" ${b === RD.branch ? 'selected' : ''}>${esc(b)}</option>`).join('')
+    }
+    return `<option value="">${esc(RD.branch || (RD.branchesError ? '读取远程分支失败' : '请选择或填写分支'))}</option>`
+  }
+
   function dispatchFieldsHTML() {
     const repos = projectRepos()
     return `<div class="rd-dispatch-grid">
       <label><span>目标仓库</span><select class="select" data-rd-repo>${repos.length ? repos.map((r) => `<option value="${esc(r.id)}" ${r.id === RD.repoId ? 'selected' : ''}>${esc(r.name || r.id)}</option>`).join('') : '<option value="">当前项目暂无仓库</option>'}</select></label>
-      <label><span>目标分支</span><select class="select" data-rd-branch ${RD.branchesLoading ? 'disabled' : ''}>${RD.branchesLoading ? '<option value="">正在读取远程分支…</option>' : (RD.branches.length ? RD.branches.map((b) => `<option value="${esc(b)}" ${b === RD.branch ? 'selected' : ''}>${esc(b)}</option>`).join('') : `<option value="">${esc(RD.branch || (RD.branchesError ? '读取远程分支失败' : '请选择或填写分支'))}</option>`)}</select></label>
-      <label class="rd-span-2"><span>目标分支（可直接输入）</span><div class="rd-inline"><input class="input" data-rd-branch-input value="${esc(RD.branch)}" placeholder="例如：test / dev / feature/xxx" /><button type="button" class="button ghost small" data-rd-refresh-branches ${RD.repoId ? '' : 'disabled'}>${icon('refresh')}读取远程分支</button></div></label>
+      <label><span>目标分支</span><select class="select" data-rd-branch ${RD.branchesLoading ? 'disabled' : ''}>${branchSelectOptionsHTML()}</select></label>
+      <label class="rd-span-2"><span>目标分支（可直接输入）</span><div class="rd-inline"><input class="input" data-rd-branch-input value="${esc(RD.branch)}" placeholder="例如：test / dev / feature/xxx" /><button type="button" class="button ghost small" data-rd-refresh-branches ${RD.repoId && !RD.branchesLoading ? '' : 'disabled'}>${icon('refresh')}${RD.branchesLoading ? '读取中…' : '读取远程分支'}</button></div></label>
       <label class="rd-span-2"><span>允许修改的文件/目录（可选）</span><textarea class="textarea" rows="2" data-rd-edit-scope placeholder="每行一个相对路径或目录，例如 src/components/ColConfig/；留空不限制">${esc(RD.editScope)}</textarea></label>
       <label class="rd-span-2"><span>只读参考代码路径（本机绝对路径，可选）</span><textarea class="textarea" rows="2" data-rd-reference-paths placeholder="每行一个本机目录，例如 /mnt/d/workCode/backend 或 D:\workCode\backend">${esc(RD.referencePaths)}</textarea><small class="rd-field-hint">仅支持本机 WSL / Docker 沙箱：只读挂载到工作区，AI 只能读取，不能修改本地后端代码；远程执行机器会报错。</small></label>
     </div>
-    ${RD.branchesError ? `<p class="rd-error-text" role="alert">${esc(RD.branchesError)}</p>` : ''}`
+    <p class="rd-error-text" data-rd-branches-error role="alert" ${RD.branchesError ? '' : 'hidden'}>${esc(RD.branchesError || '')}</p>`
+  }
+
+  // Update only the branch controls after async branch loading so the editor,
+  // dispatch panel stay open and the page scroll position never jumps.
+  function updateBranchControls() {
+    const host = root()
+    if (!host) return
+    host.querySelectorAll('[data-rd-branch]').forEach((select) => {
+      select.innerHTML = branchSelectOptionsHTML()
+      select.disabled = Boolean(RD.branchesLoading)
+      if (RD.branch) select.value = RD.branch
+    })
+    host.querySelectorAll('[data-rd-refresh-branches]').forEach((btn) => {
+      btn.disabled = !RD.repoId || Boolean(RD.branchesLoading)
+      btn.innerHTML = `${icon('refresh')}${RD.branchesLoading ? '读取中…' : '读取远程分支'}`
+      hydrateIcons(btn)
+    })
+    host.querySelectorAll('[data-rd-branches-error]').forEach((p) => {
+      p.hidden = !RD.branchesError
+      p.textContent = RD.branchesError || ''
+    })
+    const input = host.querySelector('[data-rd-branch-input]')
+    if (input && document.activeElement !== input && input.value !== RD.branch) input.value = RD.branch
   }
 
   function versionsHTML(editing, doc, versions) {
