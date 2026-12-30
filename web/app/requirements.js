@@ -41,6 +41,7 @@
   let treeDrag = null
   let treeDrop = null
   let treeDropEl = null
+  let dispatchTriggerEl = null
 
   function root() { return document.getElementById('requirementsRoot') }
   function icon(name, cls) {
@@ -403,6 +404,89 @@
     return `<div class="rd-result"><span class="hui-badge" data-size="sm" data-tone="${RD.result.error ? 'error' : 'success'}">${RD.result.error ? '派发失败' : '已派发'}</span><span>${esc(RD.result.error || (`需求 ID：${RD.result.issueId}${RD.result.runId ? ` · 运行 ID：${RD.result.runId}` : ''}`))}</span>${RD.result.issueId ? `<button type="button" class="button ghost small" data-rd-open-issues>${icon('send')}前往需求列表查看进度</button>` : ''}</div>`
   }
 
+  function dispatchModalContentHTML() {
+    const isDoc = RD.tab === 'documents'
+    if (isDoc) {
+      const doc = RD.selectedDoc || {}
+      const ready = Boolean(doc.version > 0)
+      return {
+        eyebrow: 'REQUIREMENT → AI LOOP',
+        title: '派发给 AI 实现',
+        desc: ready
+          ? (doc.dirty ? `将以已发布 v${doc.version} 派发（草稿修改未发布不生效）` : `使用已发布 v${doc.version}，人工验收通过后推送并创建 MR`)
+          : '发布需求文档版本后，才可派发给 AI 实现。',
+        dispatchable: ready,
+        buttonAttr: 'data-rd-dispatch-doc',
+        buttonLabel: '派发此需求文档',
+        hint: !ready ? '请先发布需求文档版本后再派发。' : '',
+      }
+    }
+    const form = RD.iterationForm || {}
+    const ready = Boolean(form.id)
+    return {
+      eyebrow: 'ITERATION → AI LOOP',
+      title: '派发本期需求给 AI 实现',
+      desc: ready ? '人工验收通过后才会推送分支并创建 MR' : '请先保存本期需求后再派发。',
+      dispatchable: ready,
+      buttonAttr: 'data-rd-dispatch',
+      buttonLabel: '派发本期需求给 AI 实现',
+      hint: !ready ? '请先保存本期需求后再派发。' : '',
+    }
+  }
+
+  function dispatchModalHTML() {
+    const info = dispatchModalContentHTML()
+    const busy = Boolean(RD.busy)
+    return `<div id="rdDispatchModal" class="rd-modal" data-rd-dispatch-modal>
+      <div class="rd-modal-backdrop" data-rd-dispatch-close></div>
+      <div class="rd-modal-card" role="dialog" aria-modal="true" aria-labelledby="rdDispatchModalTitle" tabindex="-1">
+        <header class="rd-modal-head">
+          <div>
+            <p class="rd-modal-eyebrow">${esc(info.eyebrow)}</p>
+            <h2 id="rdDispatchModalTitle">${esc(info.title)}</h2>
+            <p class="rd-modal-desc">${esc(info.desc)}</p>
+          </div>
+          <button type="button" class="hui-icon-btn" data-rd-dispatch-close aria-label="关闭派发弹窗">${icon('close')}</button>
+        </header>
+        <div class="rd-modal-body">
+          ${info.dispatchable ? `${dispatchFieldsHTML()}
+            <p class="rd-muted">使用「极简需求实现 LOOP」：需求实现 → 人工验收（展示需求版本/验收标准、AI 修改文件清单与 diff）→ 发起 MR → 交付；合并需人工确认，禁止自动合并到 test/dev/master。</p>
+            <div class="rd-dispatch-foot">
+              <label class="rd-check"><input class="hui-switch" type="checkbox" role="switch" data-rd-dispatch-now ${RD.dispatchNow ? 'checked' : ''} /><span>创建后立即派发</span></label>
+              <button type="button" class="button primary" ${info.buttonAttr} ${busy ? 'disabled' : ''}>${busy ? '正在派发…' : `${icon('send')}${esc(info.buttonLabel)}`}</button>
+            </div>
+            ${info.hint ? `<p class="rd-muted">${esc(info.hint)}</p>` : ''}
+            ${resultHTML()}` : `<p class="rd-muted rd-dispatch-empty">${esc(info.hint || info.desc)}</p>
+            <div class="rd-modal-foot"><button type="button" class="button ghost" data-rd-dispatch-close>关闭</button></div>`}
+        </div>
+      </div>
+    </div>`
+  }
+
+  function renderDispatchModal() {
+    if (!RD.dispatchOpen) return
+    const host = root()
+    if (!host) return
+    document.getElementById('rdDispatchModal')?.remove()
+    host.insertAdjacentHTML('beforeend', dispatchModalHTML())
+    hydrateIcons(document.getElementById('rdDispatchModal'))
+  }
+
+  function openDispatchModal(trigger) {
+    RD.dispatchOpen = true
+    RD.result = null
+    dispatchTriggerEl = trigger || document.activeElement || null
+    renderDispatchModal()
+    document.querySelector('#rdDispatchModal [data-rd-repo], #rdDispatchModal .rd-modal-card')?.focus?.()
+  }
+
+  function closeDispatchModal() {
+    RD.dispatchOpen = false
+    document.getElementById('rdDispatchModal')?.remove()
+    if (dispatchTriggerEl?.isConnected) dispatchTriggerEl.focus?.({ preventScroll: true })
+    dispatchTriggerEl = null
+  }
+
   function branchSelectOptionsHTML() {
     if (RD.branchesLoading) return '<option value="">正在读取远程分支…</option>'
     if (RD.branches.length) {
@@ -509,7 +593,7 @@
           <span class="hui-badge" data-size="sm" data-tone="accent" title="所见即所得，可随时切换源码模式">所见即所得</span>
           <button type="button" class="button ghost small" data-rd-save ${RD.busy ? 'disabled' : ''}>${icon('save')}保存草稿</button>
           <button type="button" class="button primary small" data-rd-publish ${RD.busy ? 'disabled' : ''}>${icon('send')}发布版本</button>
-          ${editing ? `<button type="button" class="button ghost small" data-rd-versions>${icon('history')}${RD.showVersions ? '收起版本历史' : '版本历史'}</button><button type="button" class="button danger-outline small" data-rd-delete-doc>${icon('trash')}删除</button>` : ''}
+          ${editing ? `<button type="button" class="button hui-btn-soft small" data-rd-open-dispatch-doc title="在弹窗中配置并派发给 AI 实现">${icon('send')}派发给 AI</button><button type="button" class="button ghost small" data-rd-versions>${icon('history')}${RD.showVersions ? '收起版本历史' : '版本历史'}</button><button type="button" class="button danger-outline small" data-rd-delete-doc>${icon('trash')}删除</button>` : ''}
         </div>
       </div>
       <div class="rd-page-scroll">
@@ -533,14 +617,6 @@
           </div>
           ${RD.form.dirty ? `<p class="rd-muted rd-dirty-tip" role="status">${icon('info')}当前内容有未保存修改。</p>` : ''}
           ${versionsHTML(editing, doc, versions)}
-          ${editing ? `<details class="rd-dispatch-block" data-rd-dispatch-details ${RD.dispatchOpen ? 'open' : ''}>
-            <summary><span>派发给 AI 实现</span><small>${doc.version ? (doc.dirty ? `将以已发布 v${doc.version} 派发（草稿修改未发布不生效）` : `使用已发布 v${doc.version}，人工验收通过后推送并创建 MR`) : '请先发布版本'}</small></summary>
-            ${doc.version > 0 ? `<div class="rd-dispatch-body">${dispatchFieldsHTML()}
-              <p class="rd-muted">使用「极简需求实现 LOOP」：需求实现 → 人工验收（展示需求版本/验收标准、AI 修改文件清单与 diff）→ 发起 MR → 交付；合并需人工确认，禁止自动合并到 test/dev/master。</p>
-              <div class="rd-dispatch-foot"><label class="rd-check"><input class="hui-switch" type="checkbox" role="switch" data-rd-dispatch-now ${RD.dispatchNow ? 'checked' : ''} /><span>创建后立即派发</span></label><button type="button" class="button primary" data-rd-dispatch-doc ${RD.busy ? 'disabled' : ''}>${RD.busy ? '正在派发…' : `${icon('send')}派发此需求文档`}</button></div>
-              ${resultHTML()}
-            </div>` : '<div class="rd-dispatch-body"><p class="rd-muted">发布需求文档版本后，才可派发给 AI 实现。</p></div>'}
-          </details>` : ''}
         </div>
       </div>
     </article>`
@@ -564,7 +640,7 @@
         <div class="rd-crumb"><span>本期需求</span><i>/</i><b>${esc(form.name || '新建本期需求')}</b></div>
         <div class="rd-page-actions">
           <button type="button" class="button primary small" data-rd-save-iteration ${RD.busy ? 'disabled' : ''}>${icon('save')}保存本期需求</button>
-          ${editId ? `<button type="button" class="button danger-outline small" data-rd-delete-iteration>${icon('trash')}删除</button>` : ''}
+          ${editId ? `<button type="button" class="button hui-btn-soft small" data-rd-open-dispatch-iteration title="在弹窗中配置并派发给 AI 实现">${icon('send')}派发给 AI</button><button type="button" class="button danger-outline small" data-rd-delete-iteration>${icon('trash')}删除</button>` : ''}
         </div>
       </div>
       <div class="rd-page-scroll">
@@ -590,15 +666,6 @@
                 ${picked ? `<select class="select rd-version-select" data-rd-iter-version="${esc(doc.id)}" aria-label="引用版本">${versionList.map((v) => `<option value="${v}" ${Number(version) === Number(v) ? 'selected' : ''}>v${v}</option>`).join('')}</select>` : ''}
               </div>`
             }).join('')}</div>` : '<p class="rd-muted">暂无可引用的已发布需求文档。请先在「文档」中发布版本。</p>'}
-          </section>
-          <section class="rd-dispatch-block open">
-            <div class="rd-section-title"><span>派发给 AI 实现</span><small>人工验收通过后才会推送分支并创建 MR</small></div>
-            <div class="rd-dispatch-body">${dispatchFieldsHTML()}
-              <p class="rd-muted">使用「极简需求实现 LOOP」：需求实现 → 人工验收（展示需求版本/验收标准、AI 修改文件清单与 diff）→ 发起 MR → 交付；合并需人工确认，禁止自动合并到 test/dev/master。</p>
-              <div class="rd-dispatch-foot"><label class="rd-check"><input class="hui-switch" type="checkbox" role="switch" data-rd-dispatch-now ${RD.dispatchNow ? 'checked' : ''} /><span>创建后立即派发</span></label><button type="button" class="button primary" data-rd-dispatch ${RD.busy || !editId ? 'disabled' : ''}>${RD.busy ? '正在派发…' : `${icon('send')}派发本期需求给 AI 实现`}</button></div>
-              ${!editId ? '<p class="rd-muted">请先保存本期需求后再派发。</p>' : ''}
-              ${resultHTML()}
-            </div>
           </section>
         </div>
       </div>
@@ -689,6 +756,10 @@
     if (!box) return
     destroyRequirementEditor()
     closeContextMenu()
+    if (RD.dispatchOpen) {
+      RD.dispatchOpen = false
+      document.getElementById('rdDispatchModal')?.remove()
+    }
     const project = currentProject()
     box.innerHTML = `<div class="rd-shell">
       <header class="rd-topbar">
@@ -792,7 +863,7 @@
     if (!branch) { toast('请选择或填写目标分支', 'info'); return }
     RD.busy = true
     RD.result = null
-    render()
+    renderDispatchModal()
     try {
       const issue = await api('/api/issues', {
         method: 'POST',
@@ -826,7 +897,7 @@
       toast(RD.result.error, 'err')
     } finally {
       RD.busy = false
-      render()
+      renderDispatchModal()
     }
   }
 
@@ -1487,7 +1558,7 @@
   }
 
   async function handleClick(event) {
-    const el = event.target.closest('[data-rd-refresh],[data-rd-tab],[data-rd-folder],[data-rd-new-doc],[data-rd-new-category],[data-rd-import-trigger],[data-rd-doc],[data-rd-save],[data-rd-publish],[data-rd-preview],[data-rd-versions],[data-rd-delete-doc],[data-rd-view-version],[data-rd-restore-version],[data-rd-new-iteration],[data-rd-iteration],[data-rd-save-iteration],[data-rd-delete-iteration],[data-rd-refresh-branches],[data-rd-dispatch],[data-rd-dispatch-doc],[data-rd-open-issues],[data-rd-md],[data-rd-image-trigger]')
+    const el = event.target.closest('[data-rd-refresh],[data-rd-tab],[data-rd-folder],[data-rd-new-doc],[data-rd-new-category],[data-rd-import-trigger],[data-rd-doc],[data-rd-save],[data-rd-publish],[data-rd-preview],[data-rd-versions],[data-rd-delete-doc],[data-rd-view-version],[data-rd-restore-version],[data-rd-new-iteration],[data-rd-iteration],[data-rd-save-iteration],[data-rd-delete-iteration],[data-rd-refresh-branches],[data-rd-dispatch],[data-rd-dispatch-doc],[data-rd-open-dispatch-doc],[data-rd-open-dispatch-iteration],[data-rd-dispatch-close],[data-rd-open-issues],[data-rd-md],[data-rd-image-trigger]')
     if (!el || !el.closest('#requirementsRoot')) return
     if (treeClickTimer && el.dataset.rdFolder === undefined && el.dataset.rdDoc === undefined) {
       clearTimeout(treeClickTimer)
@@ -1575,9 +1646,11 @@
       return
     }
     if (el.dataset.rdRefreshBranches !== undefined) { RD.branchesRepo = ''; await fetchBranches(); return }
+    if (el.dataset.rdOpenDispatchDoc !== undefined || el.dataset.rdOpenDispatchIteration !== undefined) { openDispatchModal(el); return }
+    if (el.dataset.rdDispatchClose !== undefined) { closeDispatchModal(); return }
     if (el.dataset.rdDispatch !== undefined) { await dispatchIteration(); return }
     if (el.dataset.rdDispatchDoc !== undefined) { await dispatchDoc(); return }
-    if (el.dataset.rdOpenIssues !== undefined) { if (typeof switchView === 'function') switchView('issues'); return }
+    if (el.dataset.rdOpenIssues !== undefined) { closeDispatchModal(); if (typeof switchView === 'function') switchView('issues'); return }
   }
 
   function handleInput(event) {
@@ -1731,7 +1804,12 @@
     document.addEventListener('pointerdown', (e) => {
       if (!(e.target instanceof Element) || !e.target.closest('#rdContextMenu')) closeContextMenu()
     })
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeContextMenu() })
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (RD.dispatchOpen) { closeDispatchModal(); return }
+        closeContextMenu()
+      }
+    })
     window.addEventListener('resize', closeContextMenu)
   }
 

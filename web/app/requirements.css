@@ -224,17 +224,19 @@
 .rd-page-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   width: 100%;
-  max-width: 1040px;
+  max-width: none;
   box-sizing: border-box;
-  margin: 0 auto;
-  padding: 30px 48px 64px;
+  margin: 0;
+  padding: 18px 20px 48px;
 }
-.rd-title-input.input {
+#requirementsView .rd-title-input.input,
+#requirementsView .rd-title-input.input:hover,
+#requirementsView .rd-title-input.input:focus {
   width: 100%;
   height: auto;
-  padding: 6px 10px;
+  padding: 4px 0;
   border-color: transparent;
   background: transparent;
   box-shadow: none;
@@ -244,13 +246,7 @@
   line-height: 1.3;
   letter-spacing: -.02em;
 }
-.rd-title-input.input::placeholder { color: var(--hui-tertiary); font-weight: 600; }
-.rd-title-input.input:hover { border-color: var(--hui-border-strong); background: var(--hui-surface); }
-.rd-title-input.input:focus {
-  border-color: var(--hui-accent);
-  background: var(--hui-surface);
-  box-shadow: 0 0 0 3px var(--hui-accent-soft);
-}
+#requirementsView .rd-title-input.input::placeholder { color: var(--hui-tertiary); font-weight: 600; }
 .rd-meta-row {
   display: flex;
   align-items: center;
@@ -265,17 +261,14 @@
 
 /* ---------- 编辑器外壳 / Markdown 画布 ---------- */
 .rd-toast-editor-shell {
-  border: 1px solid var(--hui-border);
-  border-radius: 13px;
-  overflow: hidden;
-  background: var(--hui-surface);
-  box-shadow: var(--hui-panel-shadow);
-  transition: border-color .15s ease, box-shadow .15s ease;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+  background: transparent;
+  box-shadow: none;
+  transition: box-shadow .15s ease;
 }
-.rd-toast-editor-shell.is-drop {
-  border-color: var(--hui-accent);
-  box-shadow: 0 0 0 3px var(--hui-accent-soft);
-}
+.rd-toast-editor-shell.is-drop { box-shadow: 0 0 0 3px var(--hui-accent-soft); }
 .rd-content-wrap.is-drop {
   border-color: var(--hui-accent);
   background: var(--hui-accent-soft);
@@ -298,9 +291,9 @@
 .rd-toast-editor-shell .toastui-editor-defaultUI { background: var(--hui-surface); border: 0; border-radius: 0; }
 .rd-toast-editor-shell .toastui-editor-defaultUI-toolbar {
   height: 44px;
-  padding: 0 10px;
-  background: var(--hui-surface);
-  border-bottom: 1px solid var(--hui-border);
+  padding: 0 2px;
+  background: transparent;
+  border-bottom: 1px solid var(--hui-border-soft);
 }
 .rd-toast-editor-shell .toastui-editor-toolbar { height: 44px; }
 .rd-toast-editor-shell .toastui-editor-defaultUI-toolbar button {
@@ -358,8 +351,8 @@
 .rd-toast-editor-shell .toastui-editor-ww-container .toastui-editor-contents,
 .rd-toast-editor-shell .toastui-editor-md-preview .toastui-editor-contents {
   box-sizing: border-box;
-  padding: 26px 34px 56px;
-  background: var(--hui-surface);
+  padding: 12px 0 48px;
+  background: transparent;
   color: var(--hui-text);
   font-family: var(--hui-sans);
   font-size: 13px;
@@ -578,6 +571,68 @@
   box-shadow: 0 2px 10px rgba(15, 23, 42, .06);
 }
 
+/* ---------- 派发弹窗 ---------- */
+.rd-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1250;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.rd-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--hui-scrim, rgba(15, 15, 20, .32));
+}
+.rd-modal-card {
+  position: relative;
+  width: min(680px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+  border: 1px solid var(--hui-border);
+  border-radius: 16px;
+  background: var(--hui-surface);
+  box-shadow: var(--hui-popover-shadow);
+}
+.rd-modal-card:focus { outline: none; }
+.rd-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 8px;
+}
+.rd-modal-eyebrow {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .06em;
+  color: var(--hui-accent);
+}
+.rd-modal-head h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--hui-text);
+}
+.rd-modal-desc {
+  margin: 5px 0 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--hui-muted);
+}
+.rd-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 6px 20px 20px;
+}
+.rd-modal-body .rd-dispatch-foot { padding-top: 2px; }
+.rd-dispatch-empty { padding: 10px 0 4px; }
+.rd-modal-foot { display: flex; justify-content: flex-end; gap: 8px; }
+
 /* ---------- 版本 / 派发 / 本期需求 ---------- */
 .rd-change-row {
   display: flex;
@@ -725,7 +780,7 @@
 @media (max-width: 1000px) {
   .rd-shell { height: auto; min-height: 0; }
   .rd-workspace { grid-template-columns: 250px minmax(0, 1fr); }
-  .rd-page-body { padding: 24px 26px 52px; }
+  .rd-page-body { padding: 14px 14px 40px; }
 }
 @media (max-width: 760px) {
   .rd-workspace { grid-template-columns: 1fr; }
@@ -733,11 +788,11 @@
   .rd-main { min-height: 480px; }
   .rd-dispatch-grid { grid-template-columns: 1fr; }
   .rd-dispatch-grid .rd-span-2 { grid-column: auto; }
-  .rd-page-body { padding: 18px 16px 42px; }
-  .rd-title-input.input { font-size: 22px; }
+  .rd-page-body { padding: 12px 12px 36px; }
+  #requirementsView .rd-title-input.input { font-size: 22px; }
   .rd-page-bar { flex-wrap: wrap; }
   .rd-toast-editor-shell .toastui-editor-ww-container .toastui-editor-contents,
-  .rd-toast-editor-shell .toastui-editor-md-preview .toastui-editor-contents { padding: 18px 16px 44px; }
+  .rd-toast-editor-shell .toastui-editor-md-preview .toastui-editor-contents { padding: 10px 0 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .rd-toast-editor-shell,
