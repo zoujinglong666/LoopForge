@@ -36,6 +36,16 @@ function browserAcceptancePending(run,nodeId,nr){
   if(!bv||!bv.required)return false;
   return !browserAcceptanceConfirmed(bv,nr);
 }
+function browserEvidenceLabel(evidence){
+  const raw=String(evidence||'').trim();
+  const labels={
+    'preview pending':'前端预览等待归档',
+    'preview archiving':'前端预览正在归档，归档完成后即可打开',
+    'preview ready':'前端预览已归档就绪',
+    'preview failed':'前端预览归档失败，可在预览面板重试',
+  };
+  return labels[raw]||raw;
+}
 function browserAcceptanceRelevant(run,nodeId,nr){
   const bv=nr?.browserVerification;
   if(bv)return !!bv.required;
@@ -52,26 +62,223 @@ function requirementDocsSnapshotHTML(run,{open=false}={}){
   const rendered=typeof renderRequirementMarkdown==='function'?renderRequirementMarkdown(markdown):`<pre>${escapeHTML(markdown)}</pre>`;
   return `<details class="req-doc-snapshot"${open?' open':''}><summary data-i18n-data>${escapeHTML(label)}</summary><div class="markdown-body req-doc-snapshot-body" data-req-doc-markdown>${rendered}</div></details>`;
 }
+function browserQAStatusLabel(status){
+  return {pending:'等待自动验收',running:'自动验收中',passed:'自动验收通过',failed:'自动验收未通过',unavailable:'自动验收不可用'}[String(status||'').toLowerCase()]||'等待自动验收';
+}
+function browserQACheckStatusLabel(status){
+  return {passed:'通过',failed:'失败',warning:'警告',skipped:'跳过'}[String(status||'').toLowerCase()]||status||'通过';
+}
+function browserAcceptanceQAReady(bv){
+  const qa=String(bv?.qaStatus||'').trim().toLowerCase();
+  return !qa||qa==='passed';
+}
 function browserAcceptancePanelHTML(runId,nodeId,nr,run){
   if(!runId||!nodeId||nr?.status!=='waiting_approval')return '';
   if(!browserAcceptanceRelevant(run,nodeId,nr))return '';
   const bv=nr?.browserVerification;
   if(bv&&!bv.required)return '';
   const opened=browserAcceptanceOpened(bv,nr),confirmed=browserAcceptanceConfirmed(bv,nr);
+  const qaStatus=String(bv?.qaStatus||'').trim().toLowerCase();
+  const qaReady=browserAcceptanceQAReady(bv);
+  const qaKnown=!!qaStatus;
+  const qaTerminal=['passed','failed','unavailable'].includes(qaStatus);
   const evidence=String(bv?.evidence||'').trim();
   const openedBy=String(bv?.openedByName||'').trim();
   const confirmedBy=String(bv?.confirmedByName||'').trim();
   const formatTime=at=>{const d=new Date(at||'');return Number.isNaN(d.getTime())?'':d.toLocaleString('zh-CN',{hour12:false})};
   const statusText=confirmed
-    ?lfT(`已完成浏览器验收：${openedBy||'成员'} 打开，${confirmedBy||'成员'} 确认（${formatTime(bv?.confirmedAt)}）。`,`Browser acceptance confirmed: opened by ${openedBy||'a member'} and confirmed by ${confirmedBy||'a member'} (${formatTime(bv?.confirmedAt)}).`)
+    ?lfT(`自动验收已通过，人工验收已确认：${openedBy||'成员'} 打开，${confirmedBy||'成员'} 确认（${formatTime(bv?.confirmedAt)}）。`,`Automatic checks passed and browser acceptance was confirmed by ${confirmedBy||'a member'} (${formatTime(bv?.confirmedAt)}).`)
+    :!opened&&qaStatus==='running'
+    ?lfT('自动验收正在运行：页面加载、静态资源、控制台、接口、关键路由与多视口截图。完成后打开预览人工确认。','Automatic checks are running for page load, assets, console, APIs, routes and multi-viewport screenshots. Open the preview to confirm after they finish.')
+    :!opened&&qaStatus==='failed'
+    ?lfT('自动验收未通过。先查看下方报告和回放，修复后重跑自动验收，再打开预览人工确认。','Automatic checks failed. Review the report and replay below, fix the issues, rerun the checks, then open the preview to confirm.')
+    :!opened&&qaStatus==='unavailable'
+    ?lfT('未检测到可用的自动验收浏览器，无法执行自动门禁。配置 Chromium 后重试。','No browser is available for automatic acceptance. Configure Chromium and retry.')
+    :!opened&&qaStatus==='passed'
+    ?lfT('自动验收已通过。打开前端预览核对页面后完成人工确认。','Automatic checks passed. Open the preview to review the pages, then confirm manually.')
+    :!opened&&qaStatus==='pending'
+    ?lfT('自动验收已排队，预览就绪后会自动开始。','Automatic checks are queued and will start as soon as the preview is ready.')
+    :opened&&qaStatus==='failed'
+    ?lfT('自动冒烟或截图回归未通过。请查看下方失败项，修复后重跑自动验收，再人工确认。','Automatic smoke or visual regression checks failed. Review the failures below, fix them, rerun the checks, then confirm manually.')
+    :opened&&qaStatus==='unavailable'
+    ?lfT('未检测到可用的自动验收浏览器，无法执行自动门禁。配置 Chromium 后重试。','No browser is available for automatic acceptance. Configure Chromium and retry.')
+    :opened&&!qaReady
+    ?lfT('正在自动检查页面加载、静态资源、控制台、接口、路由与多视口截图，完成后才能人工确认。','Running automatic checks for page load, assets, console, APIs, routes and multi-viewport screenshots. Manual confirmation unlocks after they pass.')
+    :opened&&qaReady
+    ?lfT('自动冒烟、控制台/接口和多视口截图检查已通过。请检查预览后完成人工确认。','Automatic smoke, console/API and multi-viewport visual checks passed. Review the preview and confirm manually.')
     :opened
-    ?lfT(`已打开前端预览（${openedBy||'成员'} · ${formatTime(bv?.openedAt)}）。请在新窗口实际完成浏览器验收后，点击“我已确认浏览器验收通过”。`,'The frontend preview has been opened ('+(openedBy||'a member')+' · '+formatTime(bv?.openedAt)+'). Verify it in the new window, then click “I verified the browser acceptance”.')
-    :lfT('前端项目必须先在浏览器中打开预览并实际验收，之后才能通过人工验收、push/创建 MR 或自动标记禅道 Bug 已修改。','For frontend projects, open the preview in a browser and complete manual acceptance first. Only then can the gate pass, push/create MRs, or auto-resolve ZenTao bugs.');
+    ?lfT('已打开前端预览，等待自动验收开始。','The frontend preview is open; waiting for automatic checks to start.')
+    :lfT('前端项目先执行自动冒烟、资源/接口/控制台检查和多视口截图回归，再人工最终确认。','For frontend projects, run automatic smoke, asset/API/console checks and multi-viewport visual regression before human final confirmation.');
   const openLabel=opened?lfT('重新打开前端预览','Reopen frontend preview'):lfT('打开浏览器验收（前端预览）','Open browser acceptance (frontend preview)');
-  const badge=confirmed?lfT('浏览器验收已确认','Browser acceptance confirmed'):opened?lfT('已打开，待确认','Opened — confirmation needed'):lfT('需要浏览器验收','Browser acceptance required');
+  const badge=confirmed?lfT('验收已确认','Acceptance confirmed'):qaKnown?browserQAStatusLabel(qaStatus):opened?lfT('已打开预览','Preview open'):lfT('需要浏览器验收','Browser acceptance required');
   const openBtn=`<button type="button" class="button ghost small" data-browser-open="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${escapeHTML(openLabel)}</button>`;
-  const confirmBtn=opened&&!confirmed?`<button type="button" class="button primary small" data-browser-confirm="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${escapeHTML(lfT('我已确认浏览器验收通过','I verified the browser acceptance'))}</button>`:'';
-  return `<div class="browser-acceptance ${confirmed?'is-confirmed':opened?'is-opened':'is-pending'}" data-browser-acceptance><div class="browser-acceptance-head"><span class="browser-acceptance-badge">${escapeHTML(badge)}</span>${evidence?`<span class="browser-acceptance-evidence" data-i18n-data>${escapeHTML(lfT('检测到前端工程：','Frontend detected: '))}${escapeHTML(evidence)}</span>`:''}</div><p class="browser-acceptance-text" data-i18n-data>${escapeHTML(statusText)}</p><div class="browser-acceptance-actions">${openBtn}${confirmBtn}</div></div>`;
+  const confirmDisabled=!opened||!qaReady;
+  const confirmTitle=!opened?'先打开前端预览':(!qaReady?'等待自动验收通过后才能确认':'确认已完成人工检查');
+  const confirmBtn=opened&&!confirmed?`<button type="button" class="button primary small" data-browser-confirm="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}"${confirmDisabled?' disabled':''} title="${escapeHTML(confirmTitle)}">${escapeHTML(lfT('确认浏览器验收并继续下游','Confirm browser acceptance and continue'))}</button>`:'';
+  const replayBtn=(opened||qaTerminal)&&qaKnown?`<button type="button" class="button ghost small" data-browser-qa-replay="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${escapeHTML(lfT('回放验收过程','Replay acceptance'))}</button>`:'';
+  const retryBtn=['failed','unavailable'].includes(qaStatus)?`<button type="button" class="button ghost small" data-browser-qa-retry="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${escapeHTML(lfT('重跑自动验收','Rerun automatic checks'))}</button>`:'';
+  const qaBox=qaKnown?`<div class="browser-qa-panel" data-browser-qa-run="${escapeHTML(runId)}" data-browser-qa-node="${escapeHTML(nodeId)}" hidden></div>`:'';
+  return `<div class="browser-acceptance ${confirmed?'is-confirmed':qaStatus==='failed'?'is-failed':opened?'is-opened':'is-pending'}" data-browser-acceptance><div class="browser-acceptance-head"><span class="browser-acceptance-badge">${escapeHTML(badge)}</span>${evidence?`<span class="browser-acceptance-evidence" data-i18n-data>${escapeHTML(lfT('检测到前端工程：','Frontend detected: '))}${escapeHTML(browserEvidenceLabel(evidence))}</span>`:''}</div><p class="browser-acceptance-text" data-i18n-data>${escapeHTML(statusText)}</p>${qaBox}<div class="browser-acceptance-actions">${openBtn}${confirmBtn}${replayBtn}${retryBtn}</div></div>`;
+}
+async function loadBrowserQA(runId,nodeId){
+  if(!runId)return null;
+  const query=nodeId?`?nodeId=${encodeURIComponent(nodeId)}`:'';
+  return api(`/api/runs/${encodeURIComponent(runId)}/browser-acceptance/qa${query}`,{silent:true});
+}
+function browserQAStatusTone(status){
+  const key=String(status||'').toLowerCase();
+  if(key==='passed')return 'passed';
+  if(key==='failed')return 'failed';
+  if(key==='unavailable')return 'unavailable';
+  if(key==='running'||key==='pending')return 'running';
+  return 'pending';
+}
+function renderBrowserQAPanel(box,runId,nodeId,data){
+  const report=data?.report||null;
+  const verification=data?.browserVerification||cachedRun(runId)?.nodes?.[nodeId]?.browserVerification||null;
+  const status=String(report?.status||verification?.qaStatus||'').trim().toLowerCase();
+  if(!report&&!status){box.hidden=true;box.innerHTML='';return;}
+  box.hidden=false;
+  if(!report){
+    box.innerHTML=`<div class="bqa-card"><div class="bqa-head"><strong>自动验收</strong><span class="bqa-status is-${browserQAStatusTone(status)}">${escapeHTML(browserQAStatusLabel(status))}</span></div><p class="bqa-empty">${escapeHTML(status==='unavailable'?'未检测到可用的自动验收浏览器，请配置 Chromium 后重跑。':'正在启动无头浏览器执行自动冒烟与多视口截图检查…')}</p></div>`;
+    return;
+  }
+  const checks=Array.isArray(report.checks)?report.checks:[];
+  const passed=checks.filter(c=>c.status==='passed').length;
+  const failed=checks.filter(c=>c.status==='failed').length;
+  const shots=Array.isArray(report.screenshots)?report.screenshots:[];
+  const duration=Number(report.durationMs||0)>0?`耗时 ${(Number(report.durationMs)/1000).toFixed(1)}s`:'';
+  const checkRows=checks.map(check=>`<li class="bqa-check is-${escapeHTML(check.status||'passed')}"><span class="bqa-check-badge">${escapeHTML(browserQACheckStatusLabel(check.status))}</span><div class="bqa-check-body"><b>${escapeHTML(check.name||check.id||'')}</b>${check.detail?`<small>${escapeHTML(check.detail)}</small>`:''}</div></li>`).join('');
+  const shotCards=shots.map(shot=>{
+    const key=String(shot.screenshotKey||'');
+    if(!key)return '';
+    const url=`/api/runs/${encodeURIComponent(runId)}/browser-acceptance/qa/screenshots/${encodeURIComponent(key)}`;
+    const visual=String(shot.visualStatus||'baseline');
+    const diff=visual==='baseline'?'基线':`Δ ${Number(shot.diffPercent||0).toFixed(2)}%`;
+    return `<figure class="bqa-shot is-${escapeHTML(visual)}"><img loading="lazy" src="${escapeHTML(url)}" alt="${escapeHTML(shot.label||shot.name||'验收截图')}" /><figcaption><span>${escapeHTML(shot.label||shot.name||'')}</span><em>${escapeHTML(diff)}</em></figcaption></figure>`;
+  }).join('');
+  box.innerHTML=`<div class="bqa-card">
+    <div class="bqa-head"><div class="bqa-head-main"><strong>自动验收</strong><span class="bqa-status is-${browserQAStatusTone(status)}">${escapeHTML(browserQAStatusLabel(status))}</span></div><span class="bqa-meta">${escapeHTML([duration,report.browserVersion].filter(Boolean).join(' · '))}</span></div>
+    ${report.errorText?`<p class="bqa-error">${escapeHTML(report.errorText)}</p>`:''}
+    <div class="bqa-summary"><span>${passed} 项通过</span>${failed?`<span class="is-failed">${failed} 项失败</span>`:''}<span>${(report.steps||[]).length} 个回放步骤</span><span>${shots.length} 张截图</span></div>
+    <ul class="bqa-checks">${checkRows}</ul>
+    ${shotCards?`<div class="bqa-shots">${shotCards}</div>`:''}
+  </div>`;
+}
+const browserQAPollTimers=globalThis.__loopforgeBrowserQAPollers||(globalThis.__loopforgeBrowserQAPollers={});
+function ensureBrowserQAPoll(runId,nodeId){
+  const key=`${runId}|${nodeId}`;
+  if(browserQAPollTimers[key])return;
+  let tries=0;
+  const tick=async()=>{
+    tries++;
+    let data=null;
+    try{data=await loadBrowserQA(runId,nodeId)}catch(_){}
+    const status=String(data?.report?.status||data?.browserVerification?.qaStatus||'').trim().toLowerCase();
+    const terminal=['passed','failed','unavailable'].includes(status);
+    if(terminal||tries>=45){
+      delete browserQAPollTimers[key];
+      try{await refreshRunAfterBrowserAcceptance(runId)}catch(_){}
+      return;
+    }
+    const boxes=[...document.querySelectorAll('[data-browser-qa-run]')].filter(box=>box.dataset.browserQaRun===runId&&(!box.dataset.browserQaNode||box.dataset.browserQaNode===nodeId));
+    boxes.forEach(box=>renderBrowserQAPanel(box,runId,nodeId,data));
+    browserQAPollTimers[key]=setTimeout(tick,2000);
+  };
+  browserQAPollTimers[key]=setTimeout(tick,1200);
+}
+async function hydrateBrowserQAPanels(root){
+  if(!root||typeof root.querySelectorAll!=='function')return;
+  const boxes=[...root.querySelectorAll('[data-browser-qa-run]')];
+  await Promise.all(boxes.map(async box=>{
+    const runId=box.dataset.browserQaRun,nodeId=box.dataset.browserQaNode;
+    if(!runId||!nodeId)return;
+    try{
+      const data=await loadBrowserQA(runId,nodeId);
+      renderBrowserQAPanel(box,runId,nodeId,data);
+      const status=String(data?.report?.status||data?.browserVerification?.qaStatus||'').trim().toLowerCase();
+      if(['pending','running'].includes(status))ensureBrowserQAPoll(runId,nodeId);
+    }catch(_){}
+  }));
+}
+async function retryBrowserAcceptanceQA(runId,nodeId,fromEl){
+  if(!runId||!nodeId||fromEl?.disabled)return;
+  if(queuedRunActionBlocked(runId))return;
+  if(fromEl)fromEl.disabled=true;
+  try{
+    const payload={nodeId};
+    const backendUrl=typeof readPreviewBackend==='function'?readPreviewBackend(runId):'';
+    if(backendUrl)payload.backendUrl=backendUrl;
+    await api(`/api/runs/${encodeURIComponent(runId)}/browser-acceptance/qa/retry`,{method:'POST',body:JSON.stringify(payload)});
+    toast('已开始重跑自动验收','ok');
+    await refreshRunAfterBrowserAcceptance(runId);
+    ensureBrowserQAPoll(runId,nodeId);
+  }catch(error){
+    if(fromEl)fromEl.disabled=false;
+    toast(error?.message||String(error||'重跑自动验收失败'),'err');
+  }
+}
+async function openBrowserQAReplay(runId,nodeId){
+  let data=null;
+  try{data=await loadBrowserQA(runId,nodeId)}catch(error){toast(error?.message||'加载验收回放失败','err');return;}
+  const report=data?.report;
+  const steps=Array.isArray(report?.steps)?report.steps:[];
+  const shots=Array.isArray(report?.screenshots)?report.screenshots:[];
+  if(!report||(!steps.length&&!shots.length)){toast('暂无可回放的验收过程','info');return;}
+  document.querySelector('[data-bqa-replay-overlay]')?.remove();
+  const overlay=document.createElement('div');
+  overlay.className='bqa-replay-overlay';
+  overlay.dataset.bqaReplayOverlay='1';
+  overlay.innerHTML=`<div class="bqa-replay-card" role="dialog" aria-modal="true" aria-label="浏览器验收回放">
+    <header class="bqa-replay-head"><div><p class="bqa-replay-kicker">浏览器验收回放</p><h3>${escapeHTML(browserQAStatusLabel(report.status))} · ${escapeHTML(report.browserVersion||'自动验收')}</h3></div><button type="button" class="hui-icon-btn" data-bqa-replay-close aria-label="关闭回放">${huiIcon('close')}</button></header>
+    <div class="bqa-replay-body">
+      <div class="bqa-replay-stage"><div class="bqa-replay-frame"><img data-bqa-replay-image alt="验收截图" /></div><div class="bqa-replay-caption"><span data-bqa-step-index></span><p data-bqa-step-detail></p></div></div>
+      <div class="bqa-replay-timeline"><div class="bqa-replay-controls"><button type="button" class="button ghost small" data-bqa-step-prev>上一步</button><button type="button" class="button primary small" data-bqa-play>播放</button><button type="button" class="button ghost small" data-bqa-step-next>下一步</button></div><ol class="bqa-replay-steps" data-bqa-step-list></ol></div>
+    </div>
+  </div>`;
+  document.body.appendChild(overlay);
+  const image=overlay.querySelector('[data-bqa-replay-image]');
+  const stepIndex=overlay.querySelector('[data-bqa-step-index]');
+  const stepDetail=overlay.querySelector('[data-bqa-step-detail]');
+  const stepList=overlay.querySelector('[data-bqa-step-list]');
+  const playBtn=overlay.querySelector('[data-bqa-play]');
+  let idx=0,timer=null;
+  const ctx=steps.length?steps:[{phase:'screenshot',action:'验收截图',detail:'',screenshotKey:shots[0]?.screenshotKey||''}];
+  const shotLabel=key=>shots.find(s=>s.screenshotKey===key)?.label||'验收截图';
+  const shotBefore=i=>{for(let j=i;j>=0;j--){if(ctx[j]?.screenshotKey)return ctx[j].screenshotKey}for(const s of shots){if(s.screenshotKey)return s.screenshotKey}return ''};
+  const start=new Date(report.startedAt||'').getTime();
+  const fmtOffset=at=>{const t=new Date(at||'').getTime();if(Number.isNaN(t)||Number.isNaN(start))return '';const ms=Math.max(0,t-start);return ms<1000?'0.0s':`${(ms/1000).toFixed(1)}s`};
+  const render=()=>{
+    const step=ctx[idx]||{};
+    const key=step.screenshotKey||shotBefore(idx);
+    if(key)image.src=`/api/runs/${encodeURIComponent(runId)}/browser-acceptance/qa/screenshots/${encodeURIComponent(key)}`;else image.removeAttribute('src');
+    image.alt=key?shotLabel(key):'当前步骤无截图';
+    image.hidden=!key;
+    stepIndex.textContent=`${idx+1} / ${ctx.length} · ${fmtOffset(step.at)}`;
+    const status=step.status?` · ${browserQACheckStatusLabel(step.status)}`:'';
+    stepDetail.textContent=`${step.action||step.phase||''}${status}${step.detail?` — ${step.detail}`:''}`;
+    stepList.querySelectorAll('[data-bqa-step]').forEach((li,i)=>li.classList.toggle('is-active',i===idx));
+    playBtn.textContent=timer?'暂停':'播放';
+  };
+  stepList.innerHTML=ctx.map((step,i)=>`<li><button type="button" data-bqa-step="${i}" class="is-${escapeHTML(step.status||'')}"><span>${escapeHTML(fmtOffset(step.at))}</span><b>${escapeHTML(step.action||step.phase||'步骤')}</b><small>${escapeHTML(step.detail||'')}</small></button></li>`).join('');
+  stepList.querySelectorAll('[data-bqa-step]').forEach(btn=>btn.onclick=()=>{stop();idx=Number(btn.dataset.bqaStep)||0;render()});
+  const stop=()=>{if(timer){clearInterval(timer);timer=null}playBtn.textContent='播放'};
+  const move=delta=>{stop();idx=Math.min(Math.max(idx+delta,0),ctx.length-1);render()};
+  overlay.querySelector('[data-bqa-step-prev]').onclick=()=>move(-1);
+  overlay.querySelector('[data-bqa-step-next]').onclick=()=>move(1);
+  playBtn.onclick=()=>{
+    if(timer){stop();return}
+    if(idx>=ctx.length-1)idx=0;
+    render();
+    timer=setInterval(()=>{idx++;if(idx>=ctx.length){stop();idx=ctx.length-1;render();return}render()},1100);
+    playBtn.textContent='暂停';
+  };
+  const close=()=>{stop();document.removeEventListener('keydown',onKey);overlay.remove()};
+  const onKey=event=>{if(event.key==='Escape')close();else if(event.key==='ArrowLeft')move(-1);else if(event.key==='ArrowRight')move(1)};
+  overlay.querySelector('[data-bqa-replay-close]').onclick=close;
+  overlay.addEventListener('click',event=>{if(event.target===overlay)close()});
+  document.addEventListener('keydown',onKey);
+  render();
 }
 function reworkTarget(node,nodes,workflow){
   const id=String(node?.rejectTo||'').trim();
@@ -87,8 +294,8 @@ function waitingActionButtons(runId,nodeId,nr,node,nodes,run=cachedRun(runId),sm
   const rework=target?`<button class="button ghost${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(target.id)}" data-target-name="${escapeHTML(target.name)}" data-i18n-data>${lfT('退回上游「'+escapeHTML(target.name)+'」并重跑后续','Send back to “'+escapeHTML(target.name)+'” and rerun downstream')}</button>`:'';
   const retryLabel=isScriptWorkflowNode(node)?'重试当前节点':'补充信息，重跑当前节点';
   const browserPending=browserAcceptancePending(run,nodeId,nr);
-  const approveAttrs=browserPending?` disabled title="${escapeHTML(lfT('请先完成浏览器验收并确认通过','Complete and confirm browser acceptance first'))}"`:'';
-  return `<button class="button primary${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}"${approveAttrs}>确认通过，继续下游</button><button class="button ghost${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${retryLabel}</button>${rework}`;
+  const approve=browserPending?'':`<button class="button primary${size}" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">确认通过，继续下游</button>`;
+  return `${approve}<button class="button ghost${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${retryLabel}</button>${rework}`;
 }
 // approvalWaitReason 说明人工门禁为什么停下：哪些上一步已完成待检查、确认后继续哪一步、
 // 不通过打回到哪一步，以及节点配置的「确认要求」。中文与 internal/domain/approval_reason.go、
@@ -167,11 +374,12 @@ function approvalArtifactLinksHTML(run,node) {
   const htmlLinks = links.filter(isHtml);
   const inlineProtos = htmlLinks.slice(0, 3).map(artifact => {
     const previewUrl = `/api/runs/${encodeURIComponent(run.id)}/artifacts/${encodeURIComponent(artifact.id)}`;
-    return `<details class="approval-proto-details" data-approval-proto-url="${escapeHTML(previewUrl)}" data-approval-proto-title="${escapeHTML(artifactDeliveryName(artifact)||artifact.path||'HTML 原型预览')}">
+    const frontendPreview = typeof isFrontendPreviewArtifact === 'function' && isFrontendPreviewArtifact(artifact);
+    return `<details class="approval-proto-details" data-approval-proto-url="${escapeHTML(previewUrl)}" data-approval-proto-run="${escapeHTML(run.id)}" data-approval-proto-frontend="${frontendPreview?'1':''}" data-approval-proto-title="${escapeHTML(artifactDeliveryName(artifact)||artifact.path||'HTML 原型预览')}">
       <summary>
-        <span class="req-asset-kind-pill" data-kind="html">HTML 原型</span>
+        <span class="req-asset-kind-pill" data-kind="html">${frontendPreview?'前端预览':'HTML 原型'}</span>
         <span>${escapeHTML(artifactDeliveryName(artifact))}</span>
-        <span class="approval-proto-hint">展开交互预览</span>
+        <span class="approval-proto-hint">${frontendPreview?'展开前端预览':'展开交互预览'}</span>
       </summary>
       <div class="approval-proto-body"></div>
     </details>`;
@@ -184,9 +392,208 @@ function approvalReviewLinksHTML(run,node){
   const artifacts=approvalArtifactLinksHTML(run,node);
   const hasRepositories=(run?.repositories||[]).length||run?.repository?.repositoryId||run?.repository?.name;
   const diff=hasRepositories?`<button type="button" class="button ghost small" data-review-diff="${escapeHTML(run.id)}" data-i18n-data>${huiIcon('doc')}${lfT('查看 AI 修改了哪些代码','Review changed files & code')}</button>`:'';
-  return artifacts||diff?`<div class="approval-review-links">${artifacts}${diff}</div>`:'';
+  const mrBox=run?.id&&node?.id?`<div class="approval-mr-panel" data-run-mrs-run="${escapeHTML(run.id)}" data-run-mrs-node="${escapeHTML(node.id)}" hidden></div>`:'';
+  const reviewBox=run?.id&&node?.id?`<div class="approval-review-comments" data-review-comments-run="${escapeHTML(run.id)}" data-review-comments-node="${escapeHTML(node.id)}" hidden></div>`:'';
+  if(!artifacts&&!diff&&!mrBox&&!reviewBox)return '';
+  return `<div class="approval-review-area">${artifacts||diff?`<div class="approval-review-links">${artifacts}${diff}</div>`:''}${mrBox}${reviewBox}</div>`;
+}
+function reviewCommentStatusLabel(status){
+  return {open:'待处理',reworking:'待确认修复',resolved:'已解决',dismissed:'已忽略'}[status]||status||'待确认修复';
+}
+function updateApprovalReviewGate(box,runId,nodeId,pending){
+  const scope=box.closest('.approval-callout, .human-decision, .ap-card')||document;
+  const approve=scope.querySelector('[data-approve]');
+  if(!approve)return;
+  if(String(approve.dataset.node||nodeId)!==String(nodeId))return;
+  if(pending>0){
+    approve.dataset.reviewBlocked='1';
+    approve.disabled=true;
+    approve.title=`还有 ${pending} 条评审项待确认解决`;
+    return;
+  }
+  if(approve.dataset.reviewBlocked==='1'){
+    delete approve.dataset.reviewBlocked;
+    approve.title='';
+    const run=typeof cachedRun==='function'?cachedRun(runId):null;
+    const nr=run?.nodes?.[nodeId];
+    const browserPending=typeof browserAcceptancePending==='function'&&typeof browserAcceptanceRelevant==='function'&&browserAcceptanceRelevant(run,nodeId,nr)&&browserAcceptancePending(run,nodeId,nr);
+    approve.disabled=!!browserPending;
+    if(browserPending)approve.title=lfT('请先完成浏览器验收并确认通过','Complete and confirm browser acceptance first');
+  }
+}
+function renderApprovalReviewComments(box,runId,nodeId,comments){
+  const relevant=(comments||[]).filter(c=>!c.reviewNodeId||c.reviewNodeId===nodeId);
+  if(!relevant.length){
+    box.hidden=true;
+    box.innerHTML='';
+    updateApprovalReviewGate(box,runId,nodeId,0);
+    return;
+  }
+  const pending=relevant.filter(c=>c.status==='reworking').length;
+  relevant.sort((a,b)=>(a.status==='reworking'?0:1)-(b.status==='reworking'?0:1)||String(a.createdAt||'').localeCompare(String(b.createdAt||'')));
+  box.hidden=false;
+  box.innerHTML=`<div class="approval-review-comments-head"><strong>代码评审项</strong><span>${relevant.length} 条 · 待确认 ${pending}</span></div>
+    <ul>${relevant.map(c=>{
+      const status=String(c.status||'reworking');
+      const start=Number(c.startLine||c.line||0),end=Number(c.endLine||c.line||0);
+      const range=start&&end&&start!==end?`第 ${Math.min(start,end)}-${Math.max(start,end)} 行`:`第 ${end||start||''} 行`;
+      const actions=status==='reworking'
+        ?`<button type="button" class="button ghost small" data-review-comment-status="resolved" data-comment-id="${escapeHTML(c.id)}">已解决</button><button type="button" class="button ghost small" data-review-comment-status="dismissed" data-comment-id="${escapeHTML(c.id)}">忽略</button>`
+        :`<button type="button" class="button ghost small" data-review-comment-status="reworking" data-comment-id="${escapeHTML(c.id)}">重新打开</button>`;
+      const quote=String(c.code||'').trim();
+      return `<li class="approval-review-comment is-${escapeHTML(status)}" data-review-comment-id="${escapeHTML(c.id)}">
+        <div class="approval-review-comment-head"><span class="approval-review-comment-status is-${escapeHTML(status)}">${escapeHTML(reviewCommentStatusLabel(status))}</span><code title="${escapeHTML(c.file||'')}">${escapeHTML(c.file||'')}</code><small>${escapeHTML(range)}</small><span class="approval-review-comment-actions">${actions}</span></div>
+        ${quote?`<pre class="approval-review-comment-quote">${escapeHTML(quote.split('\n').slice(0,3).join('\n'))}${quote.split('\n').length>3?'\n…':''}</pre>`:''}
+        <p>${escapeHTML(c.text||'')}</p>
+      </li>`;
+    }).join('')}</ul>
+    ${pending?`<p class="approval-review-comments-hint">先逐条标记已解决或忽略，再确认通过。</p>`:''}`;
+  box.querySelectorAll('[data-review-comment-status]').forEach(button=>{
+    button.onclick=async()=>{
+      const id=button.dataset.commentId,status=button.dataset.reviewCommentStatus;
+      if(!id||!status||typeof updateReviewCommentStatus!=='function')return;
+      button.disabled=true;
+      try{
+        await updateReviewCommentStatus(runId,id,status);
+        await hydrateApprovalReviewComments(box.closest('.approval-callout, .human-decision, .ap-card')||box);
+      }catch(error){
+        button.disabled=false;
+        toast(error?.message||String(error||'更新评审项失败'),'err');
+      }
+    };
+  });
+  updateApprovalReviewGate(box,runId,nodeId,pending);
+}
+async function hydrateApprovalReviewComments(root){
+  if(!root||typeof root.querySelectorAll!=='function')return;
+  const boxes=[...root.querySelectorAll('[data-review-comments-run]')];
+  await Promise.all(boxes.map(async box=>{
+    const runId=box.dataset.reviewCommentsRun,nodeId=box.dataset.reviewCommentsNode;
+    if(!runId||!nodeId||typeof loadReviewComments!=='function')return;
+    try{
+      const comments=await loadReviewComments(runId);
+      renderApprovalReviewComments(box,runId,nodeId,comments);
+    }catch(_){}
+  }));
+}
+async function refreshReviewCommentPanels(runId){
+  const boxes=[...document.querySelectorAll('[data-review-comments-run]')].filter(box=>!runId||box.dataset.reviewCommentsRun===runId);
+  await Promise.all(boxes.map(async box=>{
+    try{
+      const comments=await loadReviewComments(box.dataset.reviewCommentsRun);
+      renderApprovalReviewComments(box,box.dataset.reviewCommentsRun,box.dataset.reviewCommentsNode,comments);
+    }catch(_){}
+  }));
+}
+function approvalMRStateLabel(state){
+  const key=String(state||'').toLowerCase();
+  if(key==='merged')return '已合入';
+  if(key==='closed')return '已关闭';
+  if(key==='opened'||key==='reopened'||key==='unknown'||!key)return '待合入';
+  return state;
+}
+async function loadRunMRs(runId){
+  if(!runId)return [];
+  const data=await api(`/api/runs/${encodeURIComponent(runId)}/mrs`,{silent:true});
+  return Array.isArray(data?.mrs)?data.mrs:[];
+}
+async function mergeRunMRAndContinue(runId,nodeId,url,target,fromEl){
+  if(!runId||!url||queuedRunActionBlocked(runId))return;
+  if(!await afConfirm({
+    title:'确认合入目标分支',
+    message:`将把该 MR 合入 ${target||'目标分支'}，并确认通过当前节点继续下游。`,
+    confirmText:'确认合入',
+    danger:true,
+  }))return;
+  if(fromEl)fromEl.disabled=true;
+  try{
+    await api(`/api/runs/${encodeURIComponent(runId)}/mrs/merge`,{method:'POST',body:JSON.stringify({url})});
+    let approveError='';
+    const run=cachedRun(runId),nr=run?.nodes?.[nodeId];
+    if(run&&nr?.status==='waiting_approval'&&runAcceptsApproval(run)){
+      let blocked=false;
+      if(browserAcceptancePending(run,nodeId,nr))blocked=true;
+      if(!blocked&&typeof loadReviewComments==='function'){
+        try{
+          const comments=await loadReviewComments(runId);
+          blocked=(comments||[]).some(c=>c.status==='reworking'&&(!c.reviewNodeId||c.reviewNodeId===nodeId));
+        }catch(_){}
+      }
+      if(!blocked){
+        try{
+          await api(`/api/runs/${encodeURIComponent(runId)}/approve`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,context:readHumanContext(fromEl)}))});
+        }catch(error){approveError=error?.message||String(error||'节点确认失败')}
+      }
+    }
+    if(approveError)toast(`已合入 ${target||'目标分支'}，但节点确认失败：${approveError}`,'err');
+    else toast(`已合入 ${target||'目标分支'}，流程继续`,'ok');
+    if(typeof refreshRuns==='function')await refreshRuns(true).catch(()=>{});
+    if(typeof renderApprovals==='function')await renderApprovals().catch(()=>{});
+    if(state.drawerOpen&&state.issueDetailData?.issue&&typeof openIssueDetail==='function')openIssueDetail(state.issueDetailData.issue.id,'sop');
+  }catch(error){
+    if(fromEl)fromEl.disabled=false;
+    toast(error?.message||String(error||'合入目标分支失败'),'err');
+  }
+}
+function renderApprovalMRPanel(box,runId,nodeId,mrs){
+  const list=(mrs||[]).filter(mr=>String(mr?.url||'').trim());
+  if(!list.length){box.hidden=true;box.innerHTML='';return;}
+  box.hidden=false;
+  box.innerHTML=`<div class="approval-mr-card">
+    <div class="approval-mr-head"><strong>合并请求</strong><span>${list.some(mr=>!['merged','closed'].includes(String(mr.state||'').toLowerCase()))?'说明将合入哪个分支':'已合入目标分支'}</span></div>
+    <ul>${list.map(mr=>{
+      const url=String(mr.url||'').trim();
+      const state=String(mr.state||'opened').toLowerCase();
+      const target=String(mr.targetBranch||'').trim();
+      const source=String(mr.sourceBranch||'').trim();
+      const project=String(mr.project||'');
+      const isPR=/\/pull\/\d+/.test(url)||project.startsWith('github:');
+      const iid=mr.iid||String(url).match(/(?:merge_requests|pull)\/(\d+)/)?.[1]||'';
+      const repo=String(mr.repository||project.split('/').pop()||'仓库');
+      const stateLabel=approvalMRStateLabel(state);
+      const canMerge=!!target&&!['merged','closed'].includes(state);
+      const href=safeURL?safeURL(url):url;
+      const flow=target?`<div class="approval-mr-flow">${source?`<code class="approval-mr-branch">${escapeHTML(source)}</code><span class="approval-mr-arrow" aria-hidden="true">→</span>`:''}<code class="approval-mr-branch is-target">${escapeHTML(target)}</code></div>`:'';
+      return `<li class="approval-mr-item">
+        <div class="approval-mr-row">
+          <span class="approval-mr-state is-${escapeHTML(state)}">${escapeHTML(stateLabel)}</span>
+          <b class="approval-mr-repo">${escapeHTML(repo)}</b>
+          <a class="approval-mr-link" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer">${escapeHTML(iid?(isPR?`PR #${iid}`:`MR !${iid}`):'打开 MR')} ↗</a>
+          <span class="approval-mr-target">${target?`即将合入 <code>${escapeHTML(target)}</code>`:'尚未识别目标分支'}</span>
+          ${canMerge?`<button type="button" class="button primary small" data-merge-run-mr="${escapeHTML(url)}" data-merge-target="${escapeHTML(target)}">合入目标分支并继续</button>`:''}
+        </div>${flow}
+      </li>`;
+    }).join('')}</ul>
+  </div>`;
+  box.querySelectorAll('[data-merge-run-mr]').forEach(button=>{
+    button.onclick=()=>mergeRunMRAndContinue(runId,nodeId,button.dataset.mergeRunMr,button.dataset.mergeTarget||'',button);
+  });
+}
+async function hydrateApprovalMRPanels(root){
+  if(!root||typeof root.querySelectorAll!=='function')return;
+  const boxes=[...root.querySelectorAll('[data-run-mrs-run]')];
+  await Promise.all(boxes.map(async box=>{
+    const runId=box.dataset.runMrsRun,nodeId=box.dataset.runMrsNode;
+    if(!runId||!nodeId)return;
+    try{
+      const mrs=await loadRunMRs(runId);
+      renderApprovalMRPanel(box,runId,nodeId,mrs);
+    }catch(_){}
+  }));
+}
+async function refreshApprovalMRPanels(runId){
+  const boxes=[...document.querySelectorAll('[data-run-mrs-run]')].filter(box=>!runId||box.dataset.runMrsRun===runId);
+  await Promise.all(boxes.map(async box=>{
+    try{
+      const mrs=await loadRunMRs(box.dataset.runMrsRun);
+      renderApprovalMRPanel(box,box.dataset.runMrsRun,box.dataset.runMrsNode,mrs);
+    }catch(_){}
+  }));
 }
 function bindReviewArtifactActions(root,run) {
+  hydrateApprovalReviewComments(root);
+  hydrateApprovalMRPanels(root);
+  hydrateBrowserQAPanels(root);
   root.querySelectorAll('[data-review-diff]').forEach(button=>{
     button.onclick=()=>previewReviewDiff(button.dataset.reviewDiff,button);
   });
@@ -204,17 +611,49 @@ function bindReviewArtifactActions(root,run) {
   });
   root.querySelectorAll('.approval-proto-details').forEach(details => {
     details.addEventListener('toggle', () => {
+      const frontend = details.dataset.approvalProtoFrontend === '1';
       const hint = details.querySelector('.approval-proto-hint');
-      if (hint) hint.textContent = details.open ? '收起预览' : '展开交互预览';
+      if (hint) hint.textContent = details.open ? '收起预览' : (frontend ? '展开前端预览' : '展开交互预览');
       if (!details.open) return;
       const body = details.querySelector('.approval-proto-body');
-      if (!body || body.querySelector('iframe')) return;
-      const frame = document.createElement('iframe');
-      frame.title = details.dataset.approvalProtoTitle || 'HTML 原型预览';
-      frame.setAttribute('sandbox', 'allow-scripts allow-forms');
-      frame.setAttribute('referrerpolicy', 'no-referrer');
-      frame.src = details.dataset.approvalProtoUrl || '';
-      body.appendChild(frame);
+      if (!body || body.querySelector('iframe') || body.dataset.loading === '1') return;
+      const appendFrame = url => {
+        body.replaceChildren();
+        const frame = document.createElement('iframe');
+        frame.title = details.dataset.approvalProtoTitle || 'HTML 原型预览';
+        frame.setAttribute('sandbox', frontend ? 'allow-scripts allow-forms allow-modals allow-downloads allow-same-origin' : 'allow-scripts allow-forms');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.src = url || '';
+        body.appendChild(frame);
+      };
+      if (!frontend) {
+        appendFrame(details.dataset.approvalProtoUrl || '');
+        return;
+      }
+      body.dataset.loading = '1';
+      body.innerHTML = '<div class="req-asset-loading">正在加载完整前端预览…</div>';
+      const runId = details.dataset.approvalProtoRun || '';
+      const load = forceRetry => {
+        body.dataset.loading = '1';
+        body.innerHTML = '<div class="req-asset-loading">正在加载完整前端预览…</div>';
+        (async () => {
+          try {
+            const url = await loadRunPreviewSessionURL(runId,undefined,{forceRetry});
+            if (!details.open) return;
+            appendFrame(url);
+          } catch (error) {
+            if (!details.open) return;
+            body.innerHTML = `<div class="req-asset-loading" role="alert"><span>${escapeHTML(error?.message || '无法加载前端预览')}</span><div class="run-preview-state-actions"><button type="button" class="button ghost small" data-approval-proto-retry>重试</button></div></div>`;
+            body.querySelector('[data-approval-proto-retry]')?.addEventListener('click', () => {
+              if (body.dataset.loading === '1') return;
+              load(true);
+            });
+          } finally {
+            delete body.dataset.loading;
+          }
+        })();
+      };
+      load(false);
     });
   });
 }
@@ -838,9 +1277,12 @@ async function openBrowserAcceptance(runId,nodeId,fromEl){
   if(!runAcceptsApproval(run)||(nr&&nr.status!=='waiting_approval'))return toast(lfT('当前节点已不在等待验收状态，请刷新运行。','This step is no longer waiting for acceptance. Refresh the run.'),'err');
   if(fromEl)fromEl.disabled=true;
   let win=null;
-  try{win=window.open('about:blank','_blank');if(win){try{win.opener=null}catch{}}}catch{}
+  try{win=window.open('about:blank','_blank')}catch{}
   try{
-    const res=await api(`/api/runs/${encodeURIComponent(runId)}/browser-acceptance/open`,{method:'POST',body:JSON.stringify({nodeId})});
+    const payload={nodeId};
+    const backendUrl=typeof readPreviewBackend==='function'?readPreviewBackend(runId):'';
+    if(backendUrl)payload.backendUrl=backendUrl;
+    const res=await api(`/api/runs/${encodeURIComponent(runId)}/browser-acceptance/open`,{method:'POST',body:JSON.stringify(payload)});
     if(!res?.url){
       if(win){try{win.close()}catch{}}
       toast(lfT('非前端项目无需浏览器验收','This non-frontend project does not need browser acceptance.'),'ok');
@@ -848,8 +1290,10 @@ async function openBrowserAcceptance(runId,nodeId,fromEl){
       return;
     }
     if(win)win.location.href=res.url;else window.open(res.url,'_blank','noopener');
-    toast(lfT('已打开前端预览，请在新窗口完成浏览器验收后返回确认','Frontend preview opened. Verify it in the new window, then confirm here.'),'ok');
+    const qa=String(res?.browserVerification?.qaStatus||'').toLowerCase();
+    toast(qa==='passed'?lfT('已打开前端预览，自动验收已通过，请人工确认','Frontend preview opened; automatic acceptance already passed. Confirm manually.'):lfT('已打开前端预览，正在自动验收，通过后再人工确认','Frontend preview opened. Automatic acceptance is running; confirm manually after it passes.'),'ok');
     await refreshRunAfterBrowserAcceptance(runId);
+    if(qa!=='passed')ensureBrowserQAPoll(runId,nodeId);
   }catch(e){
     if(win){try{win.close()}catch{}}
     toast(e.message,'err');
@@ -860,11 +1304,26 @@ async function confirmBrowserAcceptance(runId,nodeId,fromEl){
   if(queuedRunActionBlocked(runId))return;
   const run=cachedRun(runId),nr=run?.nodes?.[nodeId];
   if(!browserAcceptanceOpened(nr?.browserVerification,nr))return toast(lfT('请先打开前端预览完成浏览器验收','Open the frontend preview before confirming browser acceptance.'),'err');
+  if(!browserAcceptanceQAReady(nr?.browserVerification))return toast(lfT('请等待自动验收通过后再人工确认','Wait for the automatic acceptance checks to pass before confirming.'),'err');
   if(fromEl)fromEl.disabled=true;
   try{
-    if(!await afConfirm({title:lfT('确认浏览器验收通过','Confirm browser acceptance'),message:lfT('请确认你已打开并在浏览器中实际检查了前端预览，页面与交互符合预期。确认后该人工验收节点才能通过，并继续 push、创建 MR 或标记禅道 Bug 已修改。','Confirm you actually opened and checked the frontend preview in a browser and its pages and interactions are acceptable. Only then can this acceptance gate pass and continue to push, create MRs, or resolve ZenTao bugs.'),confirmText:lfT('确认验收通过','Confirm acceptance')}))return;
+    if(!await afConfirm({title:lfT('确认浏览器验收并继续','Confirm browser acceptance and continue'),message:lfT('自动验收已通过。请确认你已在浏览器中检查过前端预览，页面与交互符合预期。确认后将直接继续下游，不需要再点一次“确认通过”。','Automatic checks passed. Confirm you checked the preview in the browser and the pages and interactions are acceptable. Confirming now also continues downstream so you do not need to approve twice.'),confirmText:lfT('确认并继续','Confirm and continue')}))return;
     await api(`/api/runs/${encodeURIComponent(runId)}/browser-acceptance/confirm`,{method:'POST',body:JSON.stringify({nodeId})});
-    toast(lfT('已确认浏览器验收通过','Browser acceptance confirmed'),'ok');
+    let approved=false,approveError='';
+    try{
+      let reviewBlocked=false;
+      if(typeof loadReviewComments==='function'){
+        const comments=await loadReviewComments(runId).catch(()=>[]);
+        reviewBlocked=(comments||[]).some(c=>c.status==='reworking'&&(!c.reviewNodeId||c.reviewNodeId===nodeId));
+      }
+      if(!reviewBlocked){
+        await api(`/api/runs/${encodeURIComponent(runId)}/approve`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,context:readHumanContext(fromEl)}))});
+        approved=true;
+      }
+    }catch(error){approveError=error?.message||String(error||'节点继续失败')}
+    if(approveError)toast(`已确认浏览器验收，但节点继续失败：${approveError}`,'err');
+    else if(approved)toast(lfT('已确认浏览器验收，流程继续下游','Browser acceptance confirmed; workflow continues'),'ok');
+    else toast(lfT('已确认浏览器验收，请先处理待解决评审项再确认通过','Browser acceptance confirmed. Resolve the pending review items before approving.'),'ok');
     await refreshRunAfterBrowserAcceptance(runId);
   }catch(e){toast(e.message,'err')}
   finally{if(fromEl)fromEl.disabled=false}
@@ -874,7 +1333,10 @@ function bindWaitingActions(root){
   bindReviewArtifactActions(root);
   root.querySelectorAll('[data-browser-open]').forEach(b=>b.onclick=()=>openBrowserAcceptance(b.dataset.browserOpen,b.dataset.node,b));
   root.querySelectorAll('[data-browser-confirm]').forEach(b=>b.onclick=()=>confirmBrowserAcceptance(b.dataset.browserConfirm,b.dataset.node,b));
+  root.querySelectorAll('[data-browser-qa-replay]').forEach(b=>b.onclick=()=>openBrowserQAReplay(b.dataset.browserQaReplay,b.dataset.node));
+  root.querySelectorAll('[data-browser-qa-retry]').forEach(b=>b.onclick=()=>retryBrowserAcceptanceQA(b.dataset.browserQaRetry,b.dataset.node,b));
   root.querySelectorAll('[data-approve]').forEach(b=>b.onclick=()=>approveRun(b.dataset.approve,b.dataset.node,b));
+  root.querySelectorAll('[data-issue-merge-mr]').forEach(b=>b.onclick=()=>mergeRunMRAndContinue(b.dataset.mergeRun,'',b.dataset.issueMergeMr,b.dataset.mergeTarget||'',b));
   root.querySelectorAll('[data-reject]').forEach(b=>b.onclick=()=>rejectRun(b.dataset.reject,b.dataset.node,b));
   root.querySelectorAll('[data-retry-node]').forEach(b=>b.onclick=()=>retryWaitingNode(b.dataset.retryNode,b.dataset.node,b));
   root.querySelectorAll('[data-pass-node]').forEach(b=>b.onclick=()=>passFailedNode(b.dataset.passNode,b.dataset.node,b));

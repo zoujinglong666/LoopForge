@@ -19,17 +19,25 @@ import (
 const (
 	dependencyCacheDirectory = ".loopforge-dependency-cache"
 	dependencyCacheMount     = "/loopforge-dependency-cache"
-	dependencyCacheMaxAge    = 7 * 24 * time.Hour
+	// bwrap mounts the cache under the process-private /tmp tmpfs, because the
+	// read-only root filesystem cannot create a new top-level mount point.
+	bwrapDependencyCacheMount = "/tmp/loopforge-dependency-cache"
+	dependencyCacheMaxAge     = 7 * 24 * time.Hour
 )
 
-var packageCacheEnvironment = map[string]string{
-	"NPM_CONFIG_CACHE":     dependencyCacheMount + "/npm",
-	"npm_config_store_dir": dependencyCacheMount + "/pnpm",
-	// Preserve the project's cacheFolder and enableGlobalCache settings.
-	"YARN_GLOBAL_FOLDER": dependencyCacheMount + "/yarn",
-	"PIP_CACHE_DIR":      dependencyCacheMount + "/pip",
-	"GOMODCACHE":         dependencyCacheMount + "/go-modules",
+func dependencyCacheEnvironmentAt(mount string) map[string]string {
+	return map[string]string{
+		"NPM_CONFIG_CACHE":     mount + "/npm",
+		"npm_config_store_dir": mount + "/pnpm",
+		// Preserve the project's cacheFolder and enableGlobalCache settings.
+		"YARN_GLOBAL_FOLDER":    mount + "/yarn",
+		"PIP_CACHE_DIR":         mount + "/pip",
+		"GOMODCACHE":            mount + "/go-modules",
+		"LOOPFORGE_BUILD_CACHE": mount + "/build-cache",
+	}
 }
+
+var packageCacheEnvironment = dependencyCacheEnvironmentAt(dependencyCacheMount)
 
 func (s *dockerSandbox) dependencyCacheDirectory(ctx context.Context, image string) string {
 	root := s.requirements.dependencyCacheRoot
@@ -171,6 +179,10 @@ func (s *dockerSandbox) dependencyCacheEnvironment() map[string]string {
 
 func (m *Manager) dependencyCacheRoot(workspace string) string {
 	return filepath.Join(m.root, dependencyCacheDirectory, workspace)
+}
+
+func (m *Manager) sharedDependencyCacheRoot() string {
+	return filepath.Join(m.root, dependencyCacheDirectory, "shared")
 }
 
 func (m *Manager) DiscardRunDependencyCache(runID string) error {

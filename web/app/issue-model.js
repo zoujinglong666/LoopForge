@@ -411,7 +411,7 @@ function deliveryMRLinked(i){return deliveryMRList(i).length>0}
 function pendingDeliveryMRCount(i){return deliveryMRList(i).filter(m=>['opened','reopened'].includes(String(m.state||'').toLowerCase())).length}
 // 多仓库交付每个仓库一个 MR；旧数据只有 deliveryMrUrl。
 function deliveryMRList(i){
-  const withRef=m=>{const hit=String(m.url).match(/^https?:\/\/[^/]+\/(.+?)(?:\/-)?\/merge_requests\/(\d+)/);return{...m,project:m.project||hit?.[1]||'',iid:m.iid||Number(hit?.[2])||0}};
+  const withRef=m=>{const hit=String(m.url).match(/^https?:\/\/[^/]+\/(.+?)(?:\/-)?\/(?:merge_requests|pull)\/(\d+)/);return{...m,project:m.project||hit?.[1]||'',iid:m.iid||Number(hit?.[2])||0,targetBranch:m.targetBranch||i?.targetBranch||''}};
   const list=(i?.deliveryMrs||[]).filter(m=>String(m?.url||'').trim());
   if(list.length)return list.map(withRef);
   const url=String(i?.deliveryMrUrl||'').trim();
@@ -425,7 +425,8 @@ function deliveryMRButtons(issue,{cls='button ghost small'}={}){
     const repo=mr.repository||String(mr.project||'').split('/').pop();
     const label=list.length>1?`打开 MR · ${repo||'仓库'}${iid?` !${iid}`:''}`:'打开 MR';
     const st=deliveryMRStateText[String(mr.state||'').toLowerCase()];
-    return `<a class="${cls}" href="${escapeHTML(safeURL(mr.url))}" target="_blank" rel="noopener noreferrer" title="${escapeHTML([mr.project,st].filter(Boolean).join(' · ')||mr.url)}">${escapeHTML(label)} ↗</a>`;
+    const target=mr.targetBranch?`目标分支 ${mr.targetBranch}`:'';
+    return `<a class="${cls}" href="${escapeHTML(safeURL(mr.url))}" target="_blank" rel="noopener noreferrer" title="${escapeHTML([mr.project,st,target].filter(Boolean).join(' · ')||mr.url)}">${escapeHTML(label)} ↗</a>`;
   }).join('');
 }
 function deliveryLockedLabel(i){
@@ -456,12 +457,14 @@ function conversationWorkspaceIssue(i,run=issueExecution(i).run){
   return run?.kind==='workspace'||runs.length>0||!!String(i.conversationSessionId||'').trim();
 }
 function conversationIssueStage(i){
-  const states=deliveryMRList(i).map(m=>String(m.state||'').toLowerCase());
+  const mrs=deliveryMRList(i),states=mrs.map(m=>String(m.state||'').toLowerCase());
+  const targets=[...new Set(mrs.map(m=>String(m.targetBranch||'').trim()).filter(Boolean))];
+  const targetText=targets.length?`目标分支 ${targets.join('、')}`:'默认分支';
   if(states.length){
-    if(states.every(s=>s==='merged'))return{key:'closed',label:'MR 已合入',short:'已合入',width:100,hint:'对话提交的 MR 已合入默认分支'};
+    if(states.every(s=>s==='merged'))return{key:'closed',label:'MR 已合入',short:'已合入',width:100,hint:`MR 已合入${targetText}`};
     if(states.every(s=>s==='merged'||s==='integrated'))return{key:'closed',label:'已合入基线',short:'已合入基线',width:100,hint:'对话提交的 MR 已合入集成分支，尚未进默认分支'};
     if(states.every(s=>s==='closed'))return{key:'closed',ended:true,label:'MR 已关闭',short:'MR 已关闭',width:100,hint:'MR 没有合入就关闭了，需要继续时在对话里重新提交'};
-    return{key:'active',label:'MR 待合入',short:'待合入',width:60,hint:'对话已提交 MR，合入默认分支后需求自动完成'};
+    return{key:'active',label:'MR 待合入',short:'待合入',width:60,hint:`对话已提交 MR，即将合入${targetText}`};
   }
   const status=String(i?.status||'').toLowerCase();
   if(status==='done')return{key:'closed',label:'已完成',short:'已完成',width:100,hint:'需求已完成'};

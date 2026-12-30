@@ -223,6 +223,7 @@ function renderIssueDetailTab(){
       };
     });
     if(host.querySelector('[data-select-proto],[data-expand-issue-att]'))bindIssueOverviewAssets(issue,data,host);
+    if(typeof hydrateFrontendPreviewFrames==='function')hydrateFrontendPreviewFrames(host,data.run?.id);
   }
   renderedIssueClarifyKey=clarifyKey;
   host.querySelectorAll('[data-edit-issue]').forEach(b=>b.onclick=()=>{
@@ -1189,21 +1190,25 @@ function deliveryRepositories(issue,run){
   if(!ids.length&&project?.defaultRepositoryId)ids.push(project.defaultRepositoryId);
   return ids.map(id=>{const repo=catalog.find(r=>r.id===id)||{},rc=frozen.find(r=>r.repositoryId===id)||{};return{id,name:repo.name||rc.name||id,project:repo.gongfengProjectId||rc.gongfengProjectId||'',defaultBranch:repo.defaultBranch||rc.defaultBranch||'',baseBranch:rc.baseBranch||repo.defaultBranch||rc.defaultBranch||'',workBranch:rc.workBranch||(ids.length===1?storedIssueWorkBranch(issue):'')||'',webUrl:repo.webUrl||rc.webUrl||''}});
 }
-function deliveryRepoFacts(issue,repos){
+function deliveryRepoFacts(issue,repos,run){
   if(!repos.length)return `<div class="detail-grid">${drawerFact('仓库','未绑定')}</div>`;
   const mrs=deliveryMRList(issue),multi=repos.length>1;
   return repos.map(r=>{
     const mr=mrs.find(m=>(m.repositoryId&&m.repositoryId===r.id)||(r.project&&String(m.project||'').toLowerCase()===r.project.toLowerCase()));
     const iid=mr&&(mr.iid||String(mr.url).match(/merge_requests\/(\d+)/)?.[1]);
-    const link=(label,url)=>`<div class="detail-fact"><span>${label}</span><b><a href="${escapeHTML(safeURL(url))}" target="_blank" rel="noopener noreferrer">${escapeHTML(url===mr?.url&&iid?`!${iid}`:'打开')} ↗</a></b></div>`;
-    const grid=`<div class="detail-grid">${multi?'':drawerFact('仓库',escapeHTML(r.name))}${drawerFact('仓库路径',escapeHTML(r.project||'—'))}${drawerFact(lfT('配置主分支','Configured default branch'),escapeHTML(r.defaultBranch||'—'))}${drawerFact(lfT('目标主分支','Target base branch'),escapeHTML(r.baseBranch||'—'))}${drawerFact('工作分支',escapeHTML(r.workBranch||lfT('待新建','To be created')))}${mr?link('交付 PR',mr.url):''}${r.webUrl?link('仓库链接',r.webUrl):''}</div>`;
+    const mrState=String(mr?.state||'').toLowerCase();
+    const mrTarget=String(mr?.targetBranch||r.baseBranch||'').trim();
+    const canMerge=!!mr?.url&&!!mrTarget&&!!run?.id&&!['merged','closed'].includes(mrState);
+    const mergeBtn=canMerge?`<button type="button" class="button ghost small" style="margin-left:8px" data-issue-merge-mr="${escapeHTML(mr.url)}" data-merge-run="${escapeHTML(run.id)}" data-merge-target="${escapeHTML(mrTarget)}">合入目标分支</button>`:'';
+    const link=(label,url,extra='')=>`<div class="detail-fact"><span>${label}</span><b><a href="${escapeHTML(safeURL(url))}" target="_blank" rel="noopener noreferrer">${escapeHTML(url===mr?.url&&iid?`!${iid}`:'打开')} ↗</a>${extra}</b></div>`;
+    const grid=`<div class="detail-grid">${multi?'':drawerFact('仓库',escapeHTML(r.name))}${drawerFact('仓库路径',escapeHTML(r.project||'—'))}${drawerFact(lfT('配置主分支','Configured default branch'),escapeHTML(r.defaultBranch||'—'))}${drawerFact(lfT('目标主分支','Target base branch'),escapeHTML(r.baseBranch||'—'))}${drawerFact('工作分支',escapeHTML(r.workBranch||lfT('待新建','To be created')))}${mrTarget?drawerFact('MR 合并到',escapeHTML(mrTarget)):''}${mr?link('交付 PR',mr.url,mergeBtn):''}${r.webUrl?link('仓库链接',r.webUrl):''}</div>`;
     return multi?`<div class="delivery-repo"><div class="delivery-repo-name">${escapeHTML(r.name)}</div>${grid}</div>`:grid;
   }).join('');
 }
 // LOOP 需求的代码交付。
 function sopDeliveryPane(issue,data){
   const run=data.run,repos=deliveryRepositories(issue,run),frozen=run?.repositories?.length?run.repositories:(run?.repository?.name?[run.repository]:[]);
-  const repoFacts=deliveryRepoFacts(issue,repos);
+  const repoFacts=deliveryRepoFacts(issue,repos,run);
   const frozenBranches=[...new Set(frozen.map(r=>r.baseBranch).filter(Boolean))];
   const ctx=run?.executionContext;
   const statusLabel=run?runDisplayStatus(run):'—';

@@ -193,6 +193,11 @@ func createProcessSandbox(driver, requiredOS, osName, binaryName, id, workspace 
 			return nil, err
 		}
 	}
+	if driver == "bwrap" && strings.TrimSpace(requirements.dependencyCacheRoot) != "" {
+		if cache, err := prepareDependencyCache(requirements.dependencyCacheRoot, "bwrap", profile); err == nil {
+			requirements.dependencyCachePath = cache
+		}
+	}
 	return &processSandbox{id: id, workspace: workspace, driver: driver, profile: profile, requirements: requirements, binary: binary}, nil
 }
 
@@ -277,7 +282,7 @@ func (s *processSandbox) command(ctx context.Context, command CommandSpec, base 
 		return nil, fmt.Errorf("unsupported process sandbox %q", s.driver)
 	}
 	cmd.Dir = s.workspace
-	cmd.Env = appendEnvironment(base, s.profile.Environment, command.environment, command.projectCredentialEnv)
+	cmd.Env = appendEnvironment(base, s.profile.Environment, s.dependencyCacheEnvironment(), command.environment, command.projectCredentialEnv)
 	// The process sandbox keeps the run workspace on the host filesystem, so
 	// git started at the workspace root needs the same discovery ceiling the
 	// local driver enforces: without it git walks up to a checkout enclosing
@@ -314,6 +319,13 @@ func (s *processSandbox) command(ctx context.Context, command CommandSpec, base 
 		cmd.Env = upsertEnv(cmd.Env, "DOCKER_HOST", host)
 	}
 	return cmd, nil
+}
+
+func (s *processSandbox) dependencyCacheEnvironment() map[string]string {
+	if s.driver != "bwrap" || strings.TrimSpace(s.requirements.dependencyCachePath) == "" {
+		return nil
+	}
+	return dependencyCacheEnvironmentAt(bwrapDependencyCacheMount)
 }
 
 func lookupEnvSlice(env []string, key string) string {
@@ -734,6 +746,9 @@ func bwrapArgsCommand(workspace string, requirements SandboxRequirements) ([]str
 		"--tmpfs", "/tmp",
 		"--bind", root, root,
 	)
+	if cache := strings.TrimSpace(requirements.dependencyCachePath); cache != "" {
+		args = append(args, "--bind", cache, bwrapDependencyCacheMount)
+	}
 	referenceArgs, err := bwrapReferenceMountArgs(root, requirements.ReferenceMounts)
 	if err != nil {
 		return nil, err

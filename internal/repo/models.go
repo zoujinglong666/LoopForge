@@ -511,6 +511,16 @@ type previewBlobRow struct {
 
 func (previewBlobRow) TableName() string { return "preview_blobs" }
 
+// previewBlobChunkRow stores preview bundles in 4 MiB pieces so uploads stay
+// below common MySQL/MariaDB max_allowed_packet defaults (16 MiB).
+type previewBlobChunkRow struct {
+	SHA256   string `gorm:"column:sha256;primaryKey;size:64"`
+	Sequence int    `gorm:"column:sequence;primaryKey;autoIncrement:false"`
+	Data     []byte `gorm:"column:data;type:mediumblob"`
+}
+
+func (previewBlobChunkRow) TableName() string { return "preview_blob_chunks" }
+
 type mrDeliveryStateRow struct {
 	MRProject    string     `gorm:"column:mr_project;primaryKey;size:255"`
 	MRIID        int        `gorm:"column:mr_iid;primaryKey"`
@@ -903,7 +913,7 @@ func allModels() []any {
 		workflowRow{}, syncConfigRow{}, scheduleJobRow{}, scheduleJobExecutionRow{}, scheduleJobExecutionStatRow{}, sharedScheduleVersionRow{},
 		issueRow{}, issueCommentRow{}, issueImageRow{}, issueAttachmentRow{}, taskRow{},
 		runAdmissionLockRow{}, runRow{}, runNodeRow{}, runEventRow{}, runTelemetryRow{}, runLogRow{}, runArtifactRow{}, runArtifactBlobRow{}, runArtifactBlobChunk{}, runEvalRow{}, runIssueAssetRow{},
-		runPreviewRow{}, previewSessionRow{}, previewBlobRow{}, WorkspaceCheckpoint{}, workspaceCheckpointChunk{},
+		runPreviewRow{}, previewSessionRow{}, previewBlobRow{}, previewBlobChunkRow{}, reviewCommentRow{}, browserQARow{}, WorkspaceCheckpoint{}, workspaceCheckpointChunk{},
 		mrDeliveryStateRow{}, definitionRevisionRow{},
 		runnerRow{}, runnerTaskRow{}, runnerTaskEventRow{}, userRunnerPrefRow{}, userProjectRunnerPrefRow{}, platformRunnerSettingsRow{},
 		assistantSessionRow{}, assistantActivityChunkRow{}, assistantTaskRow{}, assistantGenerationRow{}, assistantSessionReadRow{}, assistantPreferenceRow{}, assistantDiagnosticsRow{},

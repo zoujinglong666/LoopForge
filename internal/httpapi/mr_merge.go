@@ -74,13 +74,24 @@ func resolveAutoMergeTarget(st *repo.Store, issueID string, mr domain.DeliveryMR
 // autoMergeGongfengDeliveryMR merges a managed Gongfeng MR through the
 // tracker's configured MCP binding and records the merged delivery state.
 func autoMergeGongfengDeliveryMR(ctx context.Context, st *repo.Store, syncSvc *tracker.Service, userID int64, issueID, sourceBranch string, mr domain.DeliveryMR) error {
+	targetBranch, err := resolveAutoMergeTarget(st, issueID, mr)
+	if err != nil {
+		return err
+	}
+	return mergeGongfengDeliveryMRWithTarget(ctx, st, syncSvc, userID, issueID, sourceBranch, mr, targetBranch, "自动合并")
+}
+
+func mergeGongfengDeliveryMRWithTarget(ctx context.Context, st *repo.Store, syncSvc *tracker.Service, userID int64, issueID, sourceBranch string, mr domain.DeliveryMR, targetBranch, operationLabel string) error {
 	_ = userID
 	if st == nil {
 		return fmt.Errorf("存储未初始化")
 	}
-	targetBranch, err := resolveAutoMergeTarget(st, issueID, mr)
-	if err != nil {
-		return err
+	targetBranch = strings.TrimSpace(targetBranch)
+	if targetBranch == "" {
+		return fmt.Errorf("无法确定合并的目标分支")
+	}
+	if syncSvc == nil {
+		return fmt.Errorf("未配置工蜂 MCP 服务")
 	}
 	project := strings.TrimSpace(mr.Project)
 	if project == "" {
@@ -95,7 +106,7 @@ func autoMergeGongfengDeliveryMR(ctx context.Context, st *repo.Store, syncSvc *t
 	if sourceBranch == "" {
 		return fmt.Errorf("无法确定自动合并的源分支")
 	}
-	ref, err := syncSvc.EnsureAndMergeBranchMR(project, sourceBranch, targetBranch, fmt.Sprintf("LoopForge: 自动合并 %s → %s", sourceBranch, targetBranch), "")
+	ref, err := syncSvc.EnsureAndMergeBranchMR(project, sourceBranch, targetBranch, fmt.Sprintf("LoopForge: %s %s → %s", operationLabel, sourceBranch, targetBranch), "")
 	if err != nil {
 		return fmt.Errorf("工蜂合并 MR 失败：%w", err)
 	}
@@ -118,7 +129,7 @@ func autoMergeGongfengDeliveryMR(ctx context.Context, st *repo.Store, syncSvc *t
 			At:     now,
 			Actor:  "LoopForge",
 			Action: "merge",
-			Detail: fmt.Sprintf("自动合并 %s 到 %s 成功（%s）", sourceBranch, targetBranch, ref),
+			Detail: fmt.Sprintf("%s %s 到 %s 成功（%s）", operationLabel, sourceBranch, targetBranch, ref),
 		})
 		_ = st.PutIssue(issue)
 	}
@@ -129,6 +140,14 @@ func autoMergeGongfengDeliveryMR(ctx context.Context, st *repo.Store, syncSvc *t
 // user's stored HTTP credential. Production branches must already have been
 // filtered by the caller; this function re-checks them as a last safety net.
 func autoMergeDeliveryMR(ctx context.Context, st *repo.Store, userID int64, issueID string, mr domain.DeliveryMR) error {
+	targetBranch, err := resolveAutoMergeTarget(st, issueID, mr)
+	if err != nil {
+		return err
+	}
+	return mergeExternalDeliveryMRWithTarget(ctx, st, userID, issueID, mr, targetBranch, "自动合并")
+}
+
+func mergeExternalDeliveryMRWithTarget(ctx context.Context, st *repo.Store, userID int64, issueID string, mr domain.DeliveryMR, targetBranch, operationLabel string) error {
 	project, iid, canonicalURL, ok := domain.ParseDeliveryMRURL(mr.URL)
 	if !ok {
 		project = strings.TrimSpace(mr.Project)
@@ -159,9 +178,9 @@ func autoMergeDeliveryMR(ctx context.Context, st *repo.Store, userID int64, issu
 	if st == nil {
 		return fmt.Errorf("存储未初始化")
 	}
-	targetBranch, err := resolveAutoMergeTarget(st, issueID, mr)
-	if err != nil {
-		return err
+	targetBranch = strings.TrimSpace(targetBranch)
+	if targetBranch == "" {
+		return fmt.Errorf("无法确定合并的目标分支")
 	}
 	cred, found := st.GitHTTPCredentialForHost(ctx, userID, host)
 	if !found || strings.TrimSpace(cred.Token) == "" {
@@ -234,7 +253,7 @@ func autoMergeDeliveryMR(ctx context.Context, st *repo.Store, userID int64, issu
 			At:     now,
 			Actor:  "LoopForge",
 			Action: "merge",
-			Detail: fmt.Sprintf("自动合并 MR !%d 到 %s 成功", iid, targetBranch),
+			Detail: fmt.Sprintf("%s MR !%d 到 %s 成功", operationLabel, iid, targetBranch),
 		})
 		_ = st.PutIssue(pdf)
 	}

@@ -185,7 +185,9 @@ func (p SandboxProfile) SupportsIsolatedCommandGate() bool {
 }
 
 func (p SandboxProfile) SupportsDependencyCache() bool {
-	return strings.TrimSpace(p.Driver) == SandboxDriverDocker && !p.Privileged && !p.ReadOnlyRootFS && !p.NetworkDisabled
+	driver := strings.TrimSpace(p.Driver)
+	return (driver == SandboxDriverDocker || driver == SandboxDriverBwrap || driver == SandboxDriverNative) &&
+		!p.Privileged && !p.ReadOnlyRootFS && !p.NetworkDisabled
 }
 
 func (p SandboxProfile) ValidateResourceLimits() error {
@@ -222,7 +224,7 @@ func ValidateSandboxAssets(v SandboxProfile) error {
 	}
 	docker := strings.TrimSpace(v.Driver) == SandboxDriverDocker
 	if v.DependencyCache && !v.SupportsDependencyCache() {
-		return fmt.Errorf("依赖下载缓存需要联网、非特权且根文件系统可写的 Docker 沙箱")
+		return fmt.Errorf("依赖下载缓存需要联网、非特权且根文件系统可写的 Docker 或本机沙箱")
 	}
 	switch {
 	case docker && (v.Dockerfile == nil || strings.TrimSpace(v.Dockerfile.Content) == ""):

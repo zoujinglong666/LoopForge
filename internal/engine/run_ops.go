@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"agentflow/internal/apperr"
 	"agentflow/internal/domain"
 	"agentflow/internal/locale"
 	"agentflow/internal/repo"
@@ -184,14 +185,36 @@ func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExp
 	}
 	changedBrowser, browser := e.ensureBrowserVerification(runID, r, n)
 	if browser.Required {
-		if !n.BrowserAcceptanceOpened() || !n.BrowserAcceptanceConfirmed() {
+		if !n.BrowserAcceptanceOpened() {
 			if changedBrowser {
 				if err := e.repo.PutRunAtRevision(r, r.Revision); err == nil {
 					e.publish(runID)
 				}
 			}
-			return browserAcceptanceRequiredMessage(lang, n.BrowserAcceptanceOpened())
+			return browserAcceptanceRequiredMessage(lang, false)
 		}
+		if err := browserAcceptanceQAError(lang, browser); err != nil {
+			if changedBrowser {
+				if err := e.repo.PutRunAtRevision(r, r.Revision); err == nil {
+					e.publish(runID)
+				}
+			}
+			return err
+		}
+		if !n.BrowserAcceptanceConfirmed() {
+			if changedBrowser {
+				if err := e.repo.PutRunAtRevision(r, r.Revision); err == nil {
+					e.publish(runID)
+				}
+			}
+			return browserAcceptanceRequiredMessage(lang, true)
+		}
+	}
+	if unresolved := e.repo.UnresolvedReviewCommentsForNode(runID, nodeID); len(unresolved) > 0 {
+		return apperr.New(apperr.Conflict, lang.Text(
+			fmt.Sprintf("还有 %d 条评审项未确认解决，请先在代码评审中逐条标记已解决或忽略。", len(unresolved)),
+			fmt.Sprintf("%d review comment(s) are still unresolved. Mark each resolved or dismissed before approving.", len(unresolved)),
+		))
 	}
 	wf := workflowForRun(e.repo, r)
 	var routeDecision *domain.RouteDecision
@@ -391,6 +414,25 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 	if !workflowUpstreamSucceeded(wf, r, target) {
 		return fmt.Errorf("reject target %s has unfinished upstream nodes", target)
 	}
+	reviewRound := 1
+	if targetNode := r.Nodes[target]; targetNode != nil {
+		reviewRound = targetNode.ReworkCount + 1
+	}
+	if len(req.ReviewComments) > 0 {
+		if _, err := e.repo.CreateReviewComments(runID, req.NodeID, target, reviewRound, req.ReviewComments, req.ActorID, req.ActorName); err != nil {
+			return err
+		}
+	}
+	unresolvedComments := e.repo.UnresolvedReviewCommentsForNode(runID, req.NodeID)
+	rejectReason := strings.TrimSpace(req.Reason)
+	if len(unresolvedComments) > 0 {
+		structured := reviewCommentsFeedback(unresolvedComments)
+		if rejectReason == "" {
+			rejectReason = structured
+		} else {
+			rejectReason = structured + "\n\n" + rejectReason
+		}
+	}
 	markLegacyRoutingReplays(&r, reset)
 	overlayLatestNodeBindings(e.repo, &r, reset)
 	var stale []string
@@ -416,14 +458,20 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 			nr.FinishedAt = time.Time{}
 			if id == target {
 				nr.ReworkCount++
-				nr.Feedback = recordHumanContext(&r, req.NodeID, req.Reason, req.Context)
+				nr.Feedback = recordHumanContext(&r, req.NodeID, rejectReason, req.Context)
 			} else {
 				nr.Feedback = ""
 			}
 		}
 	}
-	e.event(&r, req.NodeID, "gate.rejected", fmt.Sprintf("打回到 %s：%s", target, req.Reason))
-	appendControlTelemetry(&r, req.NodeID, "gate.rejected", fmt.Sprintf("打回到 %s：%s", target, req.Reason))
+	eventReason := strings.TrimSpace(req.Reason)
+	if eventReason == "" && len(unresolvedComments) > 0 {
+		eventReason = fmt.Sprintf("代码评审意见 %d 条", len(unresolvedComments))
+	} else if len(unresolvedComments) > 0 {
+		eventReason = fmt.Sprintf("代码评审意见 %d 条：%s", len(unresolvedComments), eventReason)
+	}
+	e.event(&r, req.NodeID, "gate.rejected", fmt.Sprintf("打回到 %s：%s", target, eventReason))
+	appendControlTelemetry(&r, req.NodeID, "gate.rejected", fmt.Sprintf("打回到 %s：%s", target, eventReason))
 	r.Status = "running"
 	e.cancelLiveChildRuns(stale)
 	if err := e.persistControlDecision(runID, r, len(expected) > 0); err != nil {

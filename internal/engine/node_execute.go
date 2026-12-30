@@ -966,6 +966,30 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	loopFeedback := ""
 	invocationSeq := 0
 	requiresSubmit := false
+	deterministicPreviewOutput := ""
+	deterministicPreviewDone := false
+	previewFallbackNote := ""
+	var deterministicPreviewBaseline runtime.ArtifactOutputBaseline
+	if domain.IsPreviewBuildNode(node.ID) && runnerID == "" && repositoryFallback == "" && reported == nil && !current.ExecutionContext.IsEvolutionReplay() && ctx.Err() == nil {
+		if contract := current.WorkflowSnapshot.Preview; contract != nil && contract.Static() {
+			if nr := current.Nodes[node.ID]; nr != nil && nr.Attempt >= 2 && len(node.ArtifactOutputs) > 0 {
+				baselineNode := node
+				if repositoryPreview != nil {
+					baselineNode.ArtifactOutputs = mergeArtifactContracts(node.ArtifactOutputs, []domain.ArtifactContract{repositoryPreview.Artifact()})
+				}
+				if baseline, baselineErr := runtime.SnapshotArtifactOutputs(sb.Workspace(), artifactOutputFiles(current, baselineNode)); baselineErr == nil {
+					deterministicPreviewBaseline = baseline
+				}
+			}
+			out, ok, note := e.runDeterministicPreviewBuild(ctx, sb, current, node, contract, repositoryPreview, sink, lang)
+			if ok {
+				deterministicPreviewOutput = out
+				deterministicPreviewDone = true
+			} else {
+				previewFallbackNote = note
+			}
+		}
+	}
 	var runOnce func(string) (string, error)
 	switch node.Type {
 	case "script", "command":
@@ -1038,6 +1062,22 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			return rawOutput, runErr
 		}
 	default:
+		if deterministicPreviewDone {
+			requiresSubmit = false
+			maxIterations = 1
+			gates = gates[:0]
+			effectiveNode.ExecutionScope = domain.ExecutionScopeRun
+			if contract := current.WorkflowSnapshot.Preview; contract != nil {
+				effectiveNode.ArtifactOutputs = mergeArtifactContracts(effectiveNode.ArtifactOutputs, []domain.ArtifactContract{domain.PreviewBuildArtifact(contract)})
+			}
+			if repositoryPreview != nil {
+				effectiveNode.ArtifactOutputs = mergeArtifactContracts(effectiveNode.ArtifactOutputs, []domain.ArtifactContract{repositoryPreview.Artifact()})
+			}
+			runOnce = func(string) (string, error) {
+				return deterministicPreviewOutput, nil
+			}
+			break
+		}
 		// LOOP agents submit a terminal decision for routing.
 		requiresSubmit = true
 		var agent domain.AgentDefinition
@@ -1140,6 +1180,9 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			if repositoryFallback != "" {
 				prompt = runtime.GitPreparationFallbackPrompt(lang, current.RepositoryContexts(), repositoryFallback) + prompt
 			}
+			if previewFallbackNote != "" {
+				prompt += lang.Text("\n\n## 自动构建失败（请直接修复并重新构建）\n\n平台已自动安装依赖并执行构建，但失败。请根据以下日志修复问题（优先修改构建配置或依赖参数），不要重新探索无关文件：\n\n", "\n\n## Automatic build failed (repair and rebuild)\n\nThe platform installed dependencies and ran the build automatically, but it failed. Fix the issue from the log below (prefer build config or dependency flags) instead of exploring unrelated files:\n\n") + previewFallbackNote
+			}
 			prompt += projectCredentialNote
 			if current.ExecutionContext.SharedScheduleID != "" {
 				version, assetErr := e.repo.SharedScheduleVersion(current.ExecutionContext.SharedScheduleID, current.ExecutionContext.SharedScheduleVersion)
@@ -1240,6 +1283,12 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				runErr = runtime.ExplainCodeBuddyCredentialRejection(sb.credentialSnapshot().CodeBuddy, result, runErr)
 			}
 			return result, runErr
+		}
+	}
+	if len(deterministicPreviewBaseline) > 0 {
+		if out, ok := outputs.(archivedWorkspaceOutputs); ok {
+			out.baseline = deterministicPreviewBaseline
+			outputs = out
 		}
 	}
 	if err == nil {

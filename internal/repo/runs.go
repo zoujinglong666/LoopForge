@@ -669,14 +669,16 @@ func (r *RunsRepo) topLevelSOPCleanupRuns(query *gorm.DB) []domain.Run {
 
 // RunsAwaitingBuiltPreview returns runs whose static-site build already
 // succeeded and whose workspace is still on disk, but which have no preview
-// row yet. The run may still be waiting on a later gate.
+// row yet (or whose previous archive failed and can be retried after a short
+// cooldown). The run may still be waiting on a later gate.
 func (r *RunsRepo) RunsAwaitingBuiltPreview() []string {
 	var ids []string
+	retryBefore := time.Now().UTC().Add(-2 * time.Minute)
 	err := r.DB.Model(&runRow{}).
 		Select("DISTINCT runs.id").
 		Joins("JOIN run_nodes ON run_nodes.run_id = runs.id AND run_nodes.node_id = ? AND run_nodes.status = ?", domain.PreviewBuildNodeID, "succeeded").
 		Joins("LEFT JOIN run_previews ON run_previews.run_id = runs.id").
-		Where("runs.workspace_cleaned_at IS NULL AND runs.status <> ? AND run_previews.id IS NULL", "cancelled").
+		Where("runs.workspace_cleaned_at IS NULL AND runs.status <> ? AND (run_previews.id IS NULL OR (run_previews.status = ? AND (run_previews.updated_at IS NULL OR run_previews.updated_at < ?)))", "cancelled", domain.PreviewFailed, retryBefore).
 		Pluck("runs.id", &ids).Error
 	if err != nil {
 		return nil

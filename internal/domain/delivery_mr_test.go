@@ -128,6 +128,28 @@ func TestResolveRunDeliveryMRsWithoutGongfengRepository(t *testing.T) {
 	}
 }
 
+func TestResolveRunDeliveryMRsExternalGitLabTargetBranch(t *testing.T) {
+	run := Run{
+		Repositories: []RepositoryContext{{
+			RepositoryID: "repo-vue", Name: "erp_vue",
+			CloneURL:   "https://gitlab.example.net/team/erp_vue.git",
+			WebURL:     "https://gitlab.example.net/team/erp_vue",
+			WorkBranch: "feature/need-1", BaseBranch: "dev-all_documents",
+		}},
+		Artifacts: []Artifact{{
+			NodeID: "mr", Name: "mr-body",
+			Content: "MR: https://gitlab.example.net/team/erp_vue/-/merge_requests/1792",
+		}},
+	}
+	got := ResolveRunDeliveryMRs(run, nil)
+	if len(got) != 1 || got[0].URL != "https://gitlab.example.net/team/erp_vue/-/merge_requests/1792" {
+		t.Fatalf("external GitLab MR not recovered: %+v", got)
+	}
+	if got[0].TargetBranch != "dev-all_documents" || got[0].SourceBranch != "feature/need-1" || got[0].RepositoryID != "repo-vue" {
+		t.Fatalf("branch context not attached: %+v", got[0])
+	}
+}
+
 func TestResolveRunDeliveryMRsLegacyMultiRepository(t *testing.T) {
 	run := Run{Artifacts: []Artifact{
 		{Name: "mr-body", Content: GongfengMRURL("team/frontend", 1)},

@@ -145,7 +145,7 @@ func (e *Engine) recoverBuiltPreviewArchives() {
 		if !ok || !run.WorkflowSnapshot.Preview.Static() || !run.WorkspaceCleanedAt.IsZero() {
 			continue
 		}
-		if _, ok := e.repo.PreviewByRun(run.ID); ok {
+		if existing, ok := e.repo.PreviewByRun(run.ID); ok && existing.Status != domain.PreviewFailed {
 			continue
 		}
 		_ = e.preview.ArchiveBuiltPreview(run)

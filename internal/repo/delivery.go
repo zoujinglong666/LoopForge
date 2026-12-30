@@ -805,7 +805,7 @@ func (r *DeliveryRepo) DiscoverMRDeliveryStatesFromArtifacts() error {
 			continue
 		}
 		issueID := issueIDFromExecutionContext(row.ExecutionContext)
-		for _, ref := range domain.ParseGongfengMRs(row.Content) {
+		for _, ref := range domain.ParseDeliveryMRs(row.Content) {
 			key := ref.Project + "#" + fmt.Sprintf("%d", ref.IID)
 			if cur, exists := seen[key]; exists && (cur.pri > pri || (cur.pri == pri && len(cur.url) >= len(ref.URL))) {
 				continue

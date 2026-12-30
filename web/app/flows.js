@@ -45,21 +45,22 @@ function defaultPreviewModel(executorId, items=previewModelOptions(executorId)){
   return items.find(item=>item.id===preferred)?.id||items[0]?.id||'';
 }
 function fillPreviewModelSelect(sel, selected, executorId){
+  const auto=lfT('自动构建（失败时由模型修复）','Automatic build (AI repair on failure)');
   if(!executorId){
-    sel.innerHTML='<option value="">跟随责任人默认模型</option>';
+    sel.innerHTML=`<option value="">${escapeHTML(auto)}</option>`;
     sel.disabled=true;
     return '';
   }
   if(!executorConfigured(executorId)){
-    sel.replaceChildren(new Option(selected||'暂无可选模型',selected));
-    sel.disabled=true;
-    return selected;
+    sel.innerHTML=`<option value="">${escapeHTML(auto)}</option>`+(selected?`<option value="${escapeHTML(selected)}" selected>${escapeHTML(selected)}</option>`:'');
+    sel.disabled=flowReadOnly();
+    return selected||'';
   }
   const items=previewModelOptions(executorId);
-  const model=selected||defaultPreviewModel(executorId,items);
+  const model=selected||'';
   if(model&&!items.some(m=>m.id===model))items.push({id:model,name:model});
-  sel.innerHTML=items.length?items.map(m=>`<option value="${escapeHTML(m.id)}" ${m.id===model?'selected':''}>${escapeHTML(m.name||m.id)}</option>`).join(''):'<option value="">暂无可选模型</option>';
-  sel.disabled=flowReadOnly()||!items.length;
+  sel.innerHTML=`<option value="">${escapeHTML(auto)}</option>`+items.map(m=>`<option value="${escapeHTML(m.id)}" ${m.id===model?'selected':''}>${escapeHTML(m.name||m.id)}</option>`).join('');
+  sel.disabled=flowReadOnly();
   return model;
 }
 function ensurePreviewContract(){
@@ -499,7 +500,7 @@ function nodeModelLabel(n,agent){
 function nodeMeta(n){
   if(isPreviewBuildNode(n.id)){
     const model=workflowPreviewModel(state.workflow);
-    return {kind:'preview',subtitle:'静态站点构建',tags:model?[{text:model}]:[]};
+    return {kind:'preview',subtitle:'静态站点构建',tags:[{text:model||'自动构建'}]};
   }
   if(n.type==='agent'){
     const a=workflowAgent(n.agentId),generic=catalogGeneric(state.workflow);
@@ -671,7 +672,7 @@ function flowDiagnostics(){
     items.push({level:connected?'ok':'warn',title:workflowStepLabel(gate),nodeId:gate.id,connections:flowGateConnections(gate,nodes,edges),
       detail:connected?'':lfT('此门禁独立启动。若要把关某一步，请把它接入对应前后步骤。','This gate starts independently. Connect it to the steps it should control.')});
   }
-  nodes.forEach(n=>{if(isPreviewBuildNode(n.id)){const inDeg=edges.filter(e=>e.target===n.id).length;items.push({level:inDeg?'ok':'warn',title:n.name,detail:inDeg?lfT(`插在流程中间：${workflowPreviewModel(state.workflow)} 构建静态站点，运行成功后归档预览`,`Inserted mid-workflow: ${workflowPreviewModel(state.workflow)} builds the static site and archives the preview on success`):'还没有前序依赖，会作为流程入口直接运行；请从上游节点连线到此'});return}if(n.type==='agent'){const missing=[];const agent=workflowAgent(n.agentId);const generic=catalogGeneric(state.workflow);if(!n.agentId)missing.push('角色');else if(!agent)missing.push(generic?'通用模板角色未加载':'角色不属于当前项目或未共享');else if(!generic&&!(agent.executorId||n.executorId)&&!nodeFollowsOwnerExecutor(n,agent))missing.push('角色未选模型');if(!(n.artifactOutputs||[]).length&&!(agent?.artifactOutputs||[]).length)missing.push('角色产物契约');items.push({level:missing.length?'warn':'ok',title:n.name,detail:missing.length?`尚未配置：${missing.join('、')}`:generic?'已绑定通用模板角色；任务书与门禁在角色定义中':'已绑定角色；任务书与门禁在角色定义中'})}if(n.type==='sop'){const missing=[];const wf=sopWorkflowChoices(state.workflow.id).find(w=>w.id===n.sopWorkflowId)||(state.data.workflows||[]).find(w=>w.id===n.sopWorkflowId);if(!n.sopWorkflowId)missing.push('要跑的 LOOP');else if(!wf)missing.push('引用的 LOOP 不存在');if(n.sopWorkflowId===state.workflow.id)missing.push('不能引用自己');items.push({level:missing.length?'error':'ok',title:n.name,detail:missing.length?`尚未配置：${missing.join('、')}`:`引用「${wf.name}」，产物交给下一步`})}if(n.rejectTo&&!nodes.some(x=>x.id===n.rejectTo))items.push({level:'error',title:n.name,detail:'失败打回目标不存在'});else if(n.rejectTo&&!flowRejectTargetOK(n.id,n.rejectTo))items.push({level:'error',title:n.name,detail:n.rejectTo===n.id?'不能打回到自己':lfT(`失败只能打回到上游节点，「${nodes.find(x=>x.id===n.rejectTo)?.name||n.rejectTo}」不在它的上游`,`Failures can only reject to an upstream step; “${nodes.find(x=>x.id===n.rejectTo)?.name||n.rejectTo}” is not upstream`)})});
+  nodes.forEach(n=>{if(isPreviewBuildNode(n.id)){const inDeg=edges.filter(e=>e.target===n.id).length;items.push({level:inDeg?'ok':'warn',title:n.name,detail:inDeg?lfT(`插在流程中间：${workflowPreviewModel(state.workflow)||'自动构建'} 构建静态站点，运行成功后归档预览`,`Inserted mid-workflow: ${workflowPreviewModel(state.workflow)||'automatic build'} builds the static site and archives the preview on success`):'还没有前序依赖，会作为流程入口直接运行；请从上游节点连线到此'});return}if(n.type==='agent'){const missing=[];const agent=workflowAgent(n.agentId);const generic=catalogGeneric(state.workflow);if(!n.agentId)missing.push('角色');else if(!agent)missing.push(generic?'通用模板角色未加载':'角色不属于当前项目或未共享');else if(!generic&&!(agent.executorId||n.executorId)&&!nodeFollowsOwnerExecutor(n,agent))missing.push('角色未选模型');if(!(n.artifactOutputs||[]).length&&!(agent?.artifactOutputs||[]).length)missing.push('角色产物契约');items.push({level:missing.length?'warn':'ok',title:n.name,detail:missing.length?`尚未配置：${missing.join('、')}`:generic?'已绑定通用模板角色；任务书与门禁在角色定义中':'已绑定角色；任务书与门禁在角色定义中'})}if(n.type==='sop'){const missing=[];const wf=sopWorkflowChoices(state.workflow.id).find(w=>w.id===n.sopWorkflowId)||(state.data.workflows||[]).find(w=>w.id===n.sopWorkflowId);if(!n.sopWorkflowId)missing.push('要跑的 LOOP');else if(!wf)missing.push('引用的 LOOP 不存在');if(n.sopWorkflowId===state.workflow.id)missing.push('不能引用自己');items.push({level:missing.length?'error':'ok',title:n.name,detail:missing.length?`尚未配置：${missing.join('、')}`:`引用「${wf.name}」，产物交给下一步`})}if(n.rejectTo&&!nodes.some(x=>x.id===n.rejectTo))items.push({level:'error',title:n.name,detail:'失败打回目标不存在'});else if(n.rejectTo&&!flowRejectTargetOK(n.id,n.rejectTo))items.push({level:'error',title:n.name,detail:n.rejectTo===n.id?'不能打回到自己':lfT(`失败只能打回到上游节点，「${nodes.find(x=>x.id===n.rejectTo)?.name||n.rejectTo}」不在它的上游`,`Failures can only reject to an upstream step; “${nodes.find(x=>x.id===n.rejectTo)?.name||n.rejectTo}” is not upstream`)})});
   nodes.forEach(n=>{if((incoming.get(n.id)||0)>1&&(!n.joinRule||n.joinRule==='all_success')&&flowHasConditionalAncestor(n.id,edges))items.push({level:'warn',title:n.name,detail:'此节点汇合条件分支；全部上游成功规则会在上游跳过时跳过本节点。'})});
   return items;
 }
@@ -1396,13 +1397,13 @@ function renderPreviewBuildProperties(host,n){
   host.innerHTML=`${flowDrawerHead(n,'preview','系统步骤 · 前端预览')}
     <div class="fd-db">
       <section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">主配置</span></div><div class="fd-sec-b">
-        <p class="prop-hint">使用所选模型构建各前端仓库的静态站点。构建通过后归档，多个绑定仓库可在运行详情中按站点打开。</p>
+        <p class="prop-hint">默认自动安装依赖并构建各前端仓库的静态站点，不调用模型；仅当自动构建失败时才使用下方所选执行器和模型修复。构建通过后归档，多个绑定仓库可在运行详情中按站点打开。</p>
         <div class="fd-field">
           <label for="previewNodeExecutor">执行器</label>
           <select class="select" id="previewNodeExecutor" aria-describedby="previewNodeExecutorStatus"></select>
           <p class="prop-hint" id="previewNodeExecutorStatus" hidden></p>
         </div>
-        <div class="fd-field"><label for="previewNodeModel">模型</label><select class="select" id="previewNodeModel"></select></div>
+        <div class="fd-field"><label for="previewNodeModel">修复模型（仅自动构建失败时使用）</label><select class="select" id="previewNodeModel"></select></div>
         <label class="fd-check"><input type="checkbox" id="previewNodeSpa" ${spa?'checked':''}><span>单页应用回退（找不到路径时返回入口 HTML）</span></label>
       </div></section>
     </div>
@@ -1410,11 +1411,7 @@ function renderPreviewBuildProperties(host,n){
   const executor=$('#previewNodeExecutor'),sel=$('#previewNodeModel');
   paintExecutorSelect(executor,workflowPreviewExecutor(state.workflow),flowReadOnly());
   const fill=()=>{
-    const model=fillPreviewModelSelect(sel,workflowPreviewModel(state.workflow),executor.value);
-    if(!sel.disabled&&model&&state.workflow.preview?.model===''){
-      updatePreviewContract({model});
-      renderCanvas();
-    }
+    fillPreviewModelSelect(sel,workflowPreviewModel(state.workflow),executor.value);
   };
   fill();
   refreshModels.then(()=>{
@@ -1669,21 +1666,6 @@ async function saveWorkflow(){
     const message=flowReadOnlyReason();
     toast(message);
     throw new Error(message);
-  }
-  if(state.workflow?.preview?.enabled&&workflowPreviewExecutor(state.workflow)&&state.workflow.preview.model===''){
-    const workflow=state.workflow;
-    await loadExecutorModelCatalogs();
-    if(state.workflow!==workflow)throw new Error('LOOP 已切换，请重新保存');
-    const executorId=workflowPreviewExecutor(workflow);
-    if(executorConfigured(executorId)&&!workflow.preview.model){
-      const model=defaultPreviewModel(executorId);
-      if(!model){
-        const message='请选择构建静态站点的模型';
-        toast(message);
-        throw new Error(message);
-      }
-      workflow.preview.model=model;
-    }
   }
   const arranged=typeof arrangeBeforeCommit==='function'&&arrangeBeforeCommit();
   try{const saved=await api('/api/workflows',{method:'PUT',body:JSON.stringify(state.workflow)});state.workflow=clone(saved);const i=state.data.workflows.findIndex(w=>w.id===saved.id);if(i>=0)state.data.workflows[i]=clone(saved);else state.data.workflows.unshift(clone(saved));markWorkflowClean();renderWorkflowMeta();renderSOPCatalog();renderCanvas();renderProperties();toast('LOOP 草稿已保存');return saved}catch(e){if(arranged&&typeof dirty==='function')dirty();if(e.message.includes('revision conflict')){if(state.workflow?.id)void syncWorkflowFromServer(state.workflow.id,{applyIfClean:false});toast('保存冲突：其他人已更新该 LOOP，请重新选择后合并')}else toast(e.message);throw e}}

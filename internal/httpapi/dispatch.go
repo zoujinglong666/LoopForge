@@ -244,8 +244,8 @@ func issueRunInput(issue domain.Issue, agreed string, languages ...locale.Langua
 	scopeSuffix := ""
 	if scope := domain.NormalizeEditScope(issue.EditScope); len(scope) > 0 {
 		scopeSuffix = lang.Text(
-			"\n\n修改范围（严格限制）：只允许修改以下文件或目录，禁止修改范围外的任何文件：\n- "+strings.Join(scope, "\n- ")+"\n如果修复必须改动范围外文件，请停止并在报告中说明原因，不要擅自扩大修改范围。",
-			"\n\nAllowed edit scope (strict): only modify the following files or directories. Never change anything outside this scope:\n- "+strings.Join(scope, "\n- ")+"\nIf a fix requires files outside the scope, stop and explain why in the report instead of widening the scope.",
+			"\n\n修改范围（默认限制）：只允许修改以下文件或目录，禁止自行扩大范围：\n- "+strings.Join(scope, "\n- ")+"\n如果修复必须改动范围外文件，请停止并在报告中说明原因；但若人工评审意见或后续人工补充信息明确要求修改范围外文件，则以人工要求为准，可以修改对应文件并在报告中列明。",
+			"\n\nAllowed edit scope (default): only modify the following files or directories and do not widen the scope on your own:\n- "+strings.Join(scope, "\n- ")+"\nIf a fix requires files outside the scope, stop and explain why in the report instead of widening the scope. When a human reviewer's comments or later human instructions explicitly require changes outside this scope, follow the human instruction and list those files in the report.",
 		)
 	}
 	switch {

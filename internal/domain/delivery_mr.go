@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	neturl "net/url"
 	"sort"
 	"strings"
 )
@@ -16,6 +17,7 @@ type DeliveryMR struct {
 	URL          string `json:"url"`
 	// State is the classified delivery state (merged, integrated, opened, closed, unknown).
 	State        string `json:"state,omitempty"`
+	SourceBranch string `json:"sourceBranch,omitempty"`
 	TargetBranch string `json:"targetBranch,omitempty"`
 	// GongfengState is the raw Gongfeng state from a live lookup; empty when
 	// the MR was only recovered from artifact text.
@@ -209,7 +211,7 @@ func ResolveRunDeliveryMRs(run Run, byBranch func(RepositoryContext) (DeliveryMR
 			project := strings.ToLower(mr.Project)
 			if !seen[project] {
 				seen[project] = true
-				out = append(out, mr)
+				out = append(out, enrichRunDeliveryMR(run, mr))
 			}
 		}
 		if len(candidates) > 0 {
@@ -254,9 +256,84 @@ func ResolveRunDeliveryMRs(run Run, byBranch func(RepositoryContext) (DeliveryMR
 		}
 		picked.RepositoryID = rc.RepositoryID
 		picked.Repository = rc.Name
+		if picked.TargetBranch == "" {
+			picked.TargetBranch = rc.BaseBranch
+		}
+		if picked.SourceBranch == "" {
+			picked.SourceBranch = rc.WorkBranch
+		}
 		out = append(out, picked)
 	}
 	return out
+}
+
+// enrichRunDeliveryMR fills repository context for MRs recovered from
+// artifacts on hosts without branch lookup (custom GitLab / GitHub Enterprise).
+func enrichRunDeliveryMR(run Run, mr DeliveryMR) DeliveryMR {
+	contexts := run.RepositoryContexts()
+	if len(contexts) == 0 {
+		return mr
+	}
+	var matched *RepositoryContext
+	for i := range contexts {
+		if repositoryMatchesMRProject(contexts[i], mr.Project) {
+			matched = &contexts[i]
+			break
+		}
+	}
+	if matched == nil && len(contexts) == 1 {
+		matched = &contexts[0]
+	}
+	if matched == nil {
+		return mr
+	}
+	if mr.RepositoryID == "" {
+		mr.RepositoryID = matched.RepositoryID
+	}
+	if mr.Repository == "" {
+		mr.Repository = matched.Name
+	}
+	if mr.TargetBranch == "" {
+		mr.TargetBranch = matched.BaseBranch
+	}
+	if mr.SourceBranch == "" {
+		mr.SourceBranch = matched.WorkBranch
+	}
+	return mr
+}
+
+func repositoryMatchesMRProject(rc RepositoryContext, project string) bool {
+	project = strings.TrimSpace(project)
+	if project == "" {
+		return false
+	}
+	if strings.EqualFold(project, strings.TrimSpace(rc.GongfengProjectID)) {
+		return true
+	}
+	_, host, path, external := ExternalMRProject(project)
+	if !external {
+		if strings.HasPrefix(project, "github:") {
+			host, path = "github.com", strings.TrimPrefix(project, "github:")
+		} else {
+			host, path = "", strings.Trim(project, "/")
+		}
+	}
+	for _, raw := range []string{rc.WebURL, rc.CloneURL} {
+		u, err := neturl.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		repoHost := strings.ToLower(u.Host)
+		repoPath := strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git")
+		repoPath = strings.TrimSuffix(repoPath, "/-")
+		if host != "" && repoHost != strings.ToLower(host) {
+			continue
+		}
+		if path != "" && strings.EqualFold(repoPath, strings.Trim(path, "/")) {
+			return true
+		}
+	}
+	return false
 }
 
 type artifactMRCandidate struct {
@@ -274,7 +351,7 @@ func runArtifactMRCandidates(run Run) []artifactMRCandidate {
 		if pri <= 0 {
 			continue
 		}
-		for _, ref := range ParseGongfengMRs(art.Content) {
+		for _, ref := range ParseDeliveryMRs(art.Content) {
 			key := fmt.Sprintf("%s#%d", strings.ToLower(ref.Project), ref.IID)
 			if cur, ok := best[key]; ok && cur.priority >= pri {
 				continue

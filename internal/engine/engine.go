@@ -102,6 +102,10 @@ type Engine struct {
 
 	preview *preview.Service
 
+	qaMu         sync.Mutex
+	qaRunning    map[string]bool
+	browserQARun func(context.Context, runtime.BrowserQAOptions) (runtime.BrowserQAResult, error)
+
 	obsMu      sync.Mutex
 	obsPending []pendingObservation
 	obsKick    chan struct{}

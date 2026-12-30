@@ -100,8 +100,14 @@ func (m *Manager) open(ctx context.Context, id, dir string, profile domain.Sandb
 	if err := os.MkdirAll(workspace, 0o700); err != nil {
 		return fail(err)
 	}
-	if !ephemeral && profile.DependencyCache && profile.SupportsDependencyCache() {
-		requirements.dependencyCacheRoot = m.dependencyCacheRoot(dir)
+	if !ephemeral && profile.SupportsDependencyCache() && (profile.DependencyCache || profile.Driver == domain.SandboxDriverBwrap) {
+		if profile.Driver == domain.SandboxDriverBwrap {
+			// Native/bwrap sandboxes share one package download cache across
+			// runs and projects on this host so dependency installs stay warm.
+			requirements.dependencyCacheRoot = m.sharedDependencyCacheRoot()
+		} else {
+			requirements.dependencyCacheRoot = m.dependencyCacheRoot(dir)
+		}
 	}
 	sandbox, err := createDriverSandbox(ctx, "sandbox", id, workspace, profile, requirements, resources.Dockerfile)
 	if err != nil {

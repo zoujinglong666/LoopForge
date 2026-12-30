@@ -148,6 +148,35 @@ func ParseGongfengMRs(text string) []GongfengMRRef {
 	return out
 }
 
+// ParseDeliveryMRs extracts unique review request links from free text across
+// managed Gongfeng, github.com, GitHub Enterprise and custom GitLab hosts.
+func ParseDeliveryMRs(text string) []GongfengMRRef {
+	var out []GongfengMRRef
+	seen := map[string]struct{}{}
+	add := func(project string, iid int, url string) {
+		if project == "" || iid <= 0 {
+			return
+		}
+		key := gongfengMRKey(project, iid)
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, GongfengMRRef{Project: project, IID: iid, URL: url})
+	}
+	for _, ref := range ParseGongfengMRs(text) {
+		add(ref.Project, ref.IID, ref.URL)
+	}
+	for _, raw := range hostedReviewURL.FindAllString(text, -1) {
+		project, iid, url, ok := ParseDeliveryMRURL(raw)
+		if !ok {
+			continue
+		}
+		add(project, iid, url)
+	}
+	return out
+}
+
 // MRArtifactPriority ranks run artifacts when recovering an issue's own MR.
 // repository-patch / diffs score 0 because they quote other issues' MR URLs.
 func MRArtifactPriority(name, path, nodeID string) int {

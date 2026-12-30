@@ -357,26 +357,66 @@ func (r *PreviewsRepo) CountReadyStorageKey(key string) (int64, error) {
 	return n, err
 }
 
+const previewBlobChunkBytes = 4 << 20
+
 func (r *PreviewsRepo) PutPreviewBlob(sha256Hex string, content []byte) error {
 	sha256Hex = strings.ToLower(strings.TrimSpace(sha256Hex))
 	if len(sha256Hex) != 64 {
 		return fmt.Errorf("invalid preview blob sha256")
 	}
+	var existing previewBlobRow
+	if err := r.DB.Where("sha256 = ?", sha256Hex).Take(&existing).Error; err == nil {
+		return nil
+	}
 	now := time.Now().UTC()
-	row := previewBlobRow{SHA256: sha256Hex, Content: content, Size: int64(len(content)), Created: &now}
-	return r.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
+	return r.DB.Transaction(func(tx *gorm.DB) error {
+		row := previewBlobRow{SHA256: sha256Hex, Content: nil, Size: int64(len(content)), Created: &now}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+			return err
+		}
+		for seq, offset := 0, 0; offset < len(content); seq, offset = seq+1, offset+previewBlobChunkBytes {
+			end := offset + previewBlobChunkBytes
+			if end > len(content) {
+				end = len(content)
+			}
+			chunk := previewBlobChunkRow{SHA256: sha256Hex, Sequence: seq, Data: content[offset:end]}
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&chunk).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (r *PreviewsRepo) PreviewBlob(sha256Hex string) ([]byte, int64, bool) {
+	sha256Hex = strings.ToLower(strings.TrimSpace(sha256Hex))
 	var row previewBlobRow
-	if err := r.DB.Where("sha256 = ?", strings.ToLower(strings.TrimSpace(sha256Hex))).Take(&row).Error; err != nil {
+	if err := r.DB.Where("sha256 = ?", sha256Hex).Take(&row).Error; err != nil {
 		return nil, 0, false
 	}
+	var chunks []previewBlobChunkRow
+	if err := r.DB.Where("sha256 = ?", sha256Hex).Order("sequence").Find(&chunks).Error; err == nil && len(chunks) > 0 {
+		content := make([]byte, 0, row.Size)
+		for _, chunk := range chunks {
+			content = append(content, chunk.Data...)
+		}
+		if row.Size <= 0 || int64(len(content)) == row.Size {
+			return content, int64(len(content)), true
+		}
+		return nil, 0, false
+	}
+	// Legacy rows stored the whole bundle inline before chunking existed.
 	return row.Content, row.Size, true
 }
 
 func (r *PreviewsRepo) DeletePreviewBlob(sha256Hex string) error {
-	return r.DB.Where("sha256 = ?", strings.ToLower(strings.TrimSpace(sha256Hex))).Delete(&previewBlobRow{}).Error
+	sha256Hex = strings.ToLower(strings.TrimSpace(sha256Hex))
+	return r.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("sha256 = ?", sha256Hex).Delete(&previewBlobChunkRow{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("sha256 = ?", sha256Hex).Delete(&previewBlobRow{}).Error
+	})
 }
 
 func PreviewNotFound(runID string) error {

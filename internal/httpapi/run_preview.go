@@ -60,6 +60,49 @@ func (h *previewsHandlers) runPreview(c *gin.Context) {
 	c.JSON(http.StatusOK, publicPreview(p))
 }
 
+func (h *previewsHandlers) retryRunPreview(c *gin.Context) {
+	svc := h.engine.Preview()
+	if svc == nil {
+		c.JSON(http.StatusNotFound, map[string]string{"error": "preview is not enabled"})
+		return
+	}
+	runID := c.Param("id")
+	run, ok := h.repo.Run(runID)
+	if !ok {
+		c.JSON(http.StatusNotFound, map[string]string{"error": "run not found"})
+		return
+	}
+	if existing, ok := h.repo.PreviewByRun(runID); ok && existing.Status == domain.PreviewReady {
+		c.JSON(http.StatusOK, publicPreview(existing))
+		return
+	}
+	if run.Status == "cancelled" || !run.WorkspaceCleanedAt.IsZero() {
+		c.JSON(http.StatusConflict, map[string]string{"error": "工作区已清理，无法重新归档前端预览"})
+		return
+	}
+	if run.WorkflowSnapshot.Preview == nil || !run.WorkflowSnapshot.Preview.Static() {
+		c.JSON(http.StatusConflict, map[string]string{"error": "该运行未开启前端预览"})
+		return
+	}
+	if node := run.Nodes[domain.PreviewBuildNodeID]; node == nil || node.Status != "succeeded" {
+		c.JSON(http.StatusConflict, map[string]string{"error": "预览构建步骤尚未成功，无法归档预览"})
+		return
+	}
+	if !svc.ArchiveBuiltPreview(run) {
+		if existing, ok := h.repo.PreviewByRun(runID); ok && existing.ActiveHold() {
+			c.JSON(http.StatusAccepted, publicPreview(existing))
+			return
+		}
+		c.JSON(http.StatusConflict, map[string]string{"error": "无法重新启动前端预览归档"})
+		return
+	}
+	if existing, ok := h.repo.PreviewByRun(runID); ok {
+		c.JSON(http.StatusAccepted, publicPreview(existing))
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"status": domain.PreviewPending, "runId": runID})
+}
+
 func (h *previewsHandlers) downloadRunPreview(c *gin.Context) {
 	svc := h.engine.Preview()
 	if svc == nil {

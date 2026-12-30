@@ -368,9 +368,14 @@ func trackReplayedOutputs(outputs nodeOutputs, run domain.Run, node domain.Workf
 	paths := artifactOutputFiles(run, node)
 	switch out := outputs.(type) {
 	case archivedWorkspaceOutputs:
-		baseline, err := runtime.SnapshotArtifactOutputs(string(out.workspaceOutputs), paths)
-		out.baseline = baseline
-		return out, err
+		if len(out.baseline) == 0 {
+			baseline, err := runtime.SnapshotArtifactOutputs(string(out.workspaceOutputs), paths)
+			out.baseline = baseline
+			if err != nil {
+				return out, err
+			}
+		}
+		return out, nil
 	case *reportedOutputs:
 		out.previousOutputs = make(map[string]map[string]bool, len(paths))
 		for _, path := range paths {

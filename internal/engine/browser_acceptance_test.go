@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/runtime"
 )
 
 func frontendFacts(runID string, e *Engine) {
@@ -179,6 +180,12 @@ func TestOpenAndConfirmBrowserAcceptanceUsesReadyPreviewSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	frontendFacts(run.ID, e)
+	e.browserQARun = func(context.Context, runtime.BrowserQAOptions) (runtime.BrowserQAResult, error) {
+		return runtime.BrowserQAResult{Report: domain.BrowserQAReport{
+			Status: domain.BrowserQAPassed,
+			Checks: []domain.BrowserQACheck{{ID: "page-load", Group: "load", Name: "页面加载", Status: domain.BrowserQACheckPassed}},
+		}}, nil
+	}
 	if err := s.PutPreview(domain.RunPreview{
 		ID: domain.PreviewID(run.ID), RunID: run.ID, Kind: domain.PreviewKindStatic,
 		Status: domain.PreviewReady, SourcePath: "dist", StorageKey: "ready-site",
@@ -200,6 +207,25 @@ func TestOpenAndConfirmBrowserAcceptanceUsesReadyPreviewSession(t *testing.T) {
 	}
 	if result.Verification.OpenedBy != 7 || result.Verification.OpenedByName != "验收人" || result.Verification.SessionID != result.Session.ID {
 		t.Fatalf("opened verification = %+v", result.Verification)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		got, _ := s.RunState(run.ID)
+		if got.Nodes["accept"].BrowserVerification != nil && got.Nodes["accept"].BrowserVerification.QAStatus == domain.BrowserQAPassed {
+			bv := got.Nodes["accept"].BrowserVerification
+			report, found := s.BrowserQAReport(bv.QAReportID)
+			if !found || report.Status != domain.BrowserQAPassed || report.RunID != run.ID || report.NodeID != "accept" {
+				t.Fatalf("automatic QA report = %+v found=%v", report, found)
+			}
+			if list := s.BrowserQAReportsForRunNode(run.ID, "accept"); len(list) != 1 {
+				t.Fatalf("automatic QA history = %d", len(list))
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("automatic QA did not pass: %+v", got.Nodes["accept"].BrowserVerification)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if err := e.Approve(run.ID, "accept", "批准"); err == nil || !strings.Contains(err.Error(), "确认") {
 		t.Fatalf("approve after open before confirm err = %v", err)

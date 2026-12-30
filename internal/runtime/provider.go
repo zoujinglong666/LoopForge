@@ -22,6 +22,8 @@ type SandboxRequirements struct {
 	ReferenceMounts []domain.ReferenceMount
 	// Kept outside the replaceable checkout and set by the workspace owner.
 	dependencyCacheRoot string
+	// Actual host cache directory mounted into a process sandbox (bwrap).
+	dependencyCachePath string
 }
 
 type CLIStateRequirement struct {

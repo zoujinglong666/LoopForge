@@ -47,17 +47,36 @@ func (e *Engine) detectRunFrontend(runID string, run domain.Run) (bool, string) 
 
 func (e *Engine) newBrowserVerification(runID string, run domain.Run, nr *domain.NodeRun) *domain.BrowserVerification {
 	frontend, evidence := e.detectRunFrontend(runID, run)
-	return &domain.BrowserVerification{
+	bv := &domain.BrowserVerification{
 		Frontend:    frontend,
 		Evidence:    evidence,
 		Required:    frontend,
 		Attempt:     nr.Attempt,
 		ReworkCount: nr.ReworkCount,
 	}
+	if frontend {
+		bv.QAStatus = domain.BrowserQAPending
+	}
+	return bv
 }
 
 func (e *Engine) ensureBrowserVerification(runID string, run domain.Run, nr *domain.NodeRun) (bool, *domain.BrowserVerification) {
 	if nr.BrowserVerification != nil && nr.BrowserVerification.Matches(nr) {
+		frontend, evidence := e.detectRunFrontend(runID, run)
+		// Missing workspace/preview facts must not downgrade an existing
+		// frontend gate into a non-frontend one.
+		if !frontend && nr.BrowserVerification.Required && evidence == "工作区不可读" {
+			return false, nr.BrowserVerification
+		}
+		if nr.BrowserVerification.Frontend != frontend || nr.BrowserVerification.Evidence != evidence {
+			nr.BrowserVerification.Frontend = frontend
+			nr.BrowserVerification.Evidence = evidence
+			nr.BrowserVerification.Required = frontend
+			if frontend && nr.BrowserVerification.QAStatus == "" {
+				nr.BrowserVerification.QAStatus = domain.BrowserQAPending
+			}
+			return true, nr.BrowserVerification
+		}
 		return false, nr.BrowserVerification
 	}
 	nr.BrowserVerification = e.newBrowserVerification(runID, run, nr)
@@ -121,6 +140,13 @@ func (e *Engine) OpenBrowserAcceptance(runID, nodeID string, req *http.Request, 
 			return BrowserAcceptanceResult{}, apperr.New(apperr.Conflict, lang.Text("前端预览尚未生成，请等待构建步骤完成", "The frontend preview has not been generated yet. Wait for the build step to finish."))
 		}
 		if !p.Serveable() {
+			if p.Status == domain.PreviewFailed && r.WorkspaceCleanedAt.IsZero() {
+				if build := r.Nodes[domain.PreviewBuildNodeID]; build != nil && build.Status == "succeeded" {
+					if svc.ArchiveBuiltPreview(r) {
+						return BrowserAcceptanceResult{}, apperr.New(apperr.Conflict, lang.Text("前端预览归档失败，已重新开始归档，请稍等几秒后再打开浏览器验收。", "The frontend preview archive failed and has been restarted. Wait a few seconds and open browser acceptance again."))
+					}
+				}
+			}
 			detail := strings.TrimSpace(p.ErrorText)
 			if detail != "" {
 				detail = "：" + detail
@@ -139,6 +165,16 @@ func (e *Engine) OpenBrowserAcceptance(runID, nodeID string, req *http.Request, 
 		bv.OpenedBy = userID
 		bv.OpenedByName = userName
 		bv.SessionID = session.ID
+		qaPending := strings.TrimSpace(bv.QAStatus) == "" || bv.QAStatus == domain.BrowserQAPending
+		qaRunning := bv.QAStatus == domain.BrowserQARunning
+		if qaPending || qaRunning {
+			if qaPending {
+				bv.QAStatus = domain.BrowserQARunning
+				bv.QAStartedAt = now
+				bv.QAFinishedAt = time.Time{}
+				bv.QAReportID = ""
+			}
+		}
 		e.event(&r, nodeID, "gate.browser_acceptance_opened", lang.Text("已打开前端预览进行浏览器验收", "Frontend preview opened for browser acceptance"))
 		if err := e.repo.PutRunAtRevision(r, r.Revision); err != nil {
 			_ = svc.RevokeSession(session.ID)
@@ -148,6 +184,9 @@ func (e *Engine) OpenBrowserAcceptance(runID, nodeID string, req *http.Request, 
 			return BrowserAcceptanceResult{}, err
 		}
 		e.publish(runID)
+		if qaPending || qaRunning {
+			e.launchBrowserAcceptanceQA(runID, nodeID, req, backendURL)
+		}
 		return BrowserAcceptanceResult{
 			Required: true, Verification: *bv, Session: session, URL: url,
 		}, nil
@@ -189,6 +228,9 @@ func (e *Engine) ConfirmBrowserAcceptance(runID, nodeID string, userID int64, us
 		}
 		if bv.OpenedAt.IsZero() {
 			return domain.BrowserVerification{}, apperr.New(apperr.Conflict, lang.Text("请先打开前端预览进行浏览器验收，再确认通过", "Open the frontend preview for browser acceptance before confirming."))
+		}
+		if err := browserAcceptanceQAError(lang, bv); err != nil {
+			return domain.BrowserVerification{}, err
 		}
 		now := time.Now().UTC()
 		bv.ConfirmedAt = now

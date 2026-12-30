@@ -434,11 +434,15 @@ type IssueComment struct {
 }
 
 type RejectRequest struct {
-	Expected *NodeDecisionExpectation `json:"expected,omitempty"`
-	NodeID   string                   `json:"nodeId"`
-	TargetID string                   `json:"targetId"`
-	Reason   string                   `json:"reason"`
-	Context  string                   `json:"context,omitempty"`
+	Expected       *NodeDecisionExpectation `json:"expected,omitempty"`
+	NodeID         string                   `json:"nodeId"`
+	TargetID       string                   `json:"targetId"`
+	Reason         string                   `json:"reason"`
+	Context        string                   `json:"context,omitempty"`
+	ReviewComments []ReviewCommentInput     `json:"reviewComments,omitempty"`
+	// ActorID and ActorName are populated by the HTTP layer for audit fields.
+	ActorID   int64  `json:"-"`
+	ActorName string `json:"-"`
 }
 
 // HumanDecision is the shared payload for approve / retry so operators can

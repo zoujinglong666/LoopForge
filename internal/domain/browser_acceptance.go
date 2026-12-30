@@ -17,6 +17,10 @@ type BrowserVerification struct {
 	OpenedBy        int64     `json:"openedBy,omitempty"`
 	OpenedByName    string    `json:"openedByName,omitempty"`
 	SessionID       string    `json:"sessionId,omitempty"`
+	QAStatus        string    `json:"qaStatus,omitempty"`
+	QAReportID      string    `json:"qaReportId,omitempty"`
+	QAStartedAt     time.Time `json:"qaStartedAt,omitzero"`
+	QAFinishedAt    time.Time `json:"qaFinishedAt,omitzero"`
 	ConfirmedAt     time.Time `json:"confirmedAt,omitzero"`
 	ConfirmedBy     int64     `json:"confirmedBy,omitempty"`
 	ConfirmedByName string    `json:"confirmedByName,omitempty"`
@@ -44,12 +48,27 @@ func (n *NodeRun) BrowserAcceptanceOpened() bool {
 	return b.Matches(n) && !b.OpenedAt.IsZero()
 }
 
+// BrowserAcceptanceQAPassed reports whether the automatic smoke and visual
+// regression gate passed for the current attempt. Legacy verifications with
+// no QA status remain valid; every new frontend gate records one.
+func (n *NodeRun) BrowserAcceptanceQAPassed() bool {
+	if !n.BrowserAcceptanceRequired() {
+		return true
+	}
+	b := n.BrowserVerification
+	if b == nil || !b.Matches(n) {
+		return false
+	}
+	return b.QAStatus == "" || b.QAStatus == BrowserQAPassed
+}
+
 // BrowserAcceptanceConfirmed reports whether the current frontend attempt has
-// both opened the preview and had a human confirm the browser acceptance.
+// opened the preview, passed the automatic QA gate and had a human confirm the
+// browser acceptance.
 func (n *NodeRun) BrowserAcceptanceConfirmed() bool {
 	if !n.BrowserAcceptanceRequired() {
 		return true
 	}
 	b := n.BrowserVerification
-	return b.Matches(n) && !b.OpenedAt.IsZero() && !b.ConfirmedAt.IsZero()
+	return b.Matches(n) && !b.OpenedAt.IsZero() && n.BrowserAcceptanceQAPassed() && !b.ConfirmedAt.IsZero()
 }

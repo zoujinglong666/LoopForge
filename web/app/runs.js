@@ -1545,6 +1545,21 @@ function patchRunLive(r){
   syncHistoryButton(host.querySelector('.worker-log-section'),'data-logs-more','加载更早的 100 条',!!logPage?.hasMore,()=>loadRunLogs(pg.runId,pg.nodeId,true),logPage?`${visibleWorkerLogs(logPage.items).length} 条`:'');
   syncHistoryButton(host.querySelector('.trace-section'),'data-tel-more','加载更早的 100 条',!!telPage?.hasMore,()=>loadRunTelemetry(pg.runId,pg.nodeId,true),telPage?`${compactTelemetry(telPage.items).length} 条已加载`:'');
   syncRunWorkspaceRestoreButton(r,host);
+  if(runPreviewDeclared(r)){
+    const previewPane=host.querySelector('[data-run-pane="preview"]');
+    if(previewPane&&state.runDetailTab==='preview'){
+      const build=r.nodes?.['af-preview-build'];
+      const sig=[build?.status||'',build?.attempt||0,build?.activity||'',build?.error||'',r.status||''].join('|');
+      if(previewPane.dataset.previewSignature!==sig){
+        previewPane.dataset.previewSignature=sig;
+        const pv=state.runPreview;
+        const pvReady=pv?.runId===r.id&&!pv.loading&&pv.info?.status==='ready';
+        const settled=build&&['succeeded','failed','skipped'].includes(build.status);
+        if(!pvReady&&settled)loadRunPreview(r.id,{silent:true});
+        else renderPreviewPane(r);
+      }
+    }
+  }
   if(state.runDetailTab==='workspace'||runWorkspaceWasCleaned(r))loadRunWorkspace(r.id);
 }
 function syncHistoryButton(section,attr,label,hasMore,onClick,countText){
@@ -1712,6 +1727,14 @@ function previewPaneHTML(run){
   if(!runPreviewDeclared(run)&&!(pv&&pv.runId===run.id&&pv.info)){
     return stateCard('workspace-unavailable','neutral','stage-browser','该 LOOP 未开启前端预览','在流程编辑页左侧「流程步骤」面板添加「预览构建」节点并连线，运行时将自动构建静态站点并归档。');
   }
+  const build=run.nodes?.['af-preview-build'];
+  if(build?.status==='running'&&!(pv&&pv.runId===run.id&&pv.info&&pv.info.id)){
+    const t=(zh,en)=>typeof lfT==='function'?lfT(zh,en):zh;
+    const activity=String(build.activity||'').trim();
+    const detail=activity?t(`当前步骤：${escapeHTML(activity)}`,`Current step: ${escapeHTML(activity)}`):t('正在安装依赖并构建静态站点…','Installing dependencies and building the static site…');
+    const note=t('构建完成后会自动打包并在这里显示预览。','The preview will appear here automatically once packaging completes.');
+    return stateCard('workspace-loading','info','arc-spinner',t('正在构建前端预览','Building frontend preview'),detail,{spin:true,note,action:`<button type="button" class="button ghost small" data-preview-open-build>${t('查看构建日志','View build logs')}</button>`});
+  }
   if(!pv||pv.runId!==run.id||pv.loading){
     return stateCard('workspace-loading','info','arc-spinner','正在读取前端预览','确认交付物是否已经归档…',{spin:true});
   }
@@ -1719,7 +1742,6 @@ function previewPaneHTML(run){
     return stateCard('workspace-unavailable','error','alert','预览加载失败',escapeHTML(pv.error),{dataDesc:true,action:'<button type="button" class="button ghost small" data-preview-refresh>重试</button>'});
   }
   const info=pv.info||{};
-  const build=run.nodes?.['af-preview-build'];
   if(!info.id&&build?.status==='failed'){
     return stateCard('workspace-unavailable','error','alert','预览构建失败',escapeHTML(build.error||'请查看构建静态站点步骤的日志。'),{dataDesc:!!build.error});
   }
@@ -1797,7 +1819,8 @@ function schedulePreviewPoll(runId,status){
   if(state.previewPollRunId!==runId){state.previewPollAttempt=0;state.previewPollRunId=runId}
   if(state.previewPoll){clearTimeout(state.previewPoll);state.previewPoll=null}
   const attempt=state.previewPollAttempt||0;
-  if(attempt>=40){stopPreviewPoll();return}
+  const active=state.activeRun?.id===runId&&['queued','running','waiting','paused'].includes(state.activeRun?.status);
+  if(attempt>=(active?240:60)){stopPreviewPoll();return}
   const delay=Math.min(8000,Math.round(1500*Math.pow(1.5,attempt)));
   state.previewPollAttempt=attempt+1;
   state.previewPoll=setTimeout(()=>{state.previewPoll=null;loadRunPreview(runId,{silent:true})},delay);
@@ -1819,19 +1842,30 @@ async function loadRunPreview(runId,opts){
   if(state.runPreview?.runId===runId&&state.runPreview.loading)return;
   const prior=state.runPreview?.runId===runId?state.runPreview:null;
   let backend=opts?.backend!=null?String(opts.backend).trim():(prior?.backendUrl||readPreviewBackend(runId));
+  const build=run.nodes?.['af-preview-build'];
+  if(build?.status==='running'&&!(prior?.info&&prior.info.id)){
+    if(!silent){
+      state.runPreview={runId,loading:false,error:'',info:prior?.info||null,session:prior?.session||null,backendUrl:backend,sites:prior?.sites||[],activeSiteHref:prior?.activeSiteHref||'',activeSiteName:prior?.activeSiteName||''};
+      renderPreviewPane(run);
+    }
+    return;
+  }
   if(!silent){
     state.runPreview={runId,loading:true,error:'',info:prior?.info||null,session:prior?.session||null,backendUrl:backend,sites:prior?.sites||[],activeSiteHref:prior?.activeSiteHref||'',activeSiteName:prior?.activeSiteName||''};
     renderPreviewPane(run);
   }
+  const controller=typeof AbortController!=='undefined'?new AbortController():null;
+  const reqTimer=controller?setTimeout(()=>controller.abort(),15000):null;
+  const reqOpts=controller?{signal:controller.signal}:{};
   try{
-    const info=await api(`/api/runs/${encodeURIComponent(runId)}/preview`,silent?{silent:true}:undefined);
+    const info=await api(`/api/runs/${encodeURIComponent(runId)}/preview`,{...(silent?{silent:true}:{}),...reqOpts});
     if(opts?.backend==null && info?.backendUrl!=null){
       backend=String(info.backendUrl).trim();
     }
     let session=prior?.session||null;
     const needRenew=!!(opts?.renewSession||!session||session.previewId!==info.id||String(session.backendUrl||'').trim()!==backend);
     if(info.status==='ready'&&needRenew){
-      session=await api(`/api/runs/${encodeURIComponent(runId)}/preview/session`,{method:'POST',body:JSON.stringify({backendUrl:backend}),silent:!!silent});
+      session=await api(`/api/runs/${encodeURIComponent(runId)}/preview/session`,{method:'POST',body:JSON.stringify({backendUrl:backend}),silent:!!silent,...reqOpts});
     }
     if(session?.url){
       session.url=await resolvePreviewSessionURL(session.url);
@@ -1845,17 +1879,21 @@ async function loadRunPreview(runId,opts){
   }catch(err){
     if(state.activeRun?.id!==runId)return;
     const msg=String(err?.message||err||'');
+    const aborted=err?.name==='AbortError'||/abort/i.test(msg);
     const missing=msg.includes('preview not found')||msg.includes('HTTP 404')||msg.includes('not enabled');
     if(missing&&runPreviewDeclared(run)){
-      state.runPreview={runId,loading:false,error:'',info:{status:'pending',sourcePath:run.workflowSnapshot?.preview?.sourcePath||''},session:null,backendUrl:backend,sites:[],activeSiteHref:'',activeSiteName:''};
-      schedulePreviewPoll(runId,'pending');
+      const failed=run.nodes?.['af-preview-build']?.status==='failed';
+      state.runPreview={runId,loading:false,error:'',info:failed?{status:'failed',error:run.nodes?.['af-preview-build']?.error||'预览构建步骤失败'}:{status:'pending',sourcePath:run.workflowSnapshot?.preview?.sourcePath||''},session:null,backendUrl:backend,sites:[],activeSiteHref:'',activeSiteName:''};
+      if(failed)stopPreviewPoll();else schedulePreviewPoll(runId,'pending');
     }else if(missing){
       stopPreviewPoll();
       state.runPreview={runId,loading:false,error:'',info:null,session:null,backendUrl:backend,sites:[],activeSiteHref:'',activeSiteName:''};
     }else{
       stopPreviewPoll();
-      state.runPreview={runId,loading:false,error:msg,info:null,session:null,backendUrl:backend,sites:[],activeSiteHref:'',activeSiteName:''};
+      state.runPreview={runId,loading:false,error:aborted?'读取前端预览超时，请点击重试。':msg,info:null,session:null,backendUrl:backend,sites:[],activeSiteHref:'',activeSiteName:''};
     }
+  }finally{
+    if(reqTimer)clearTimeout(reqTimer);
   }
   renderPreviewPane(state.activeRun||run);
 }
@@ -2150,6 +2188,12 @@ function bindPreviewPane(run,pane){
   const activePreviewURL=()=>state.runPreview?.activeSiteHref||state.runPreview?.session?.url||'';
   pane.querySelector('[data-preview-download]')?.addEventListener('click',event=>downloadRunPreview(run.id,event.currentTarget));
   pane.querySelector('[data-preview-refresh]')?.addEventListener('click',()=>{closeSitePopover();stopPreviewPoll();state.runPreview=null;loadRunPreview(run.id)});
+  pane.querySelector('[data-preview-open-build]')?.addEventListener('click',()=>{
+    closeSitePopover();stopPreviewPoll();
+    selectRunNode('af-preview-build');
+    $('#runDetail')?.querySelector('[data-run-tab="logs"]')?.click();
+  });
+  hydrateFrontendPreviewFrames(pane,run.id);
   pane.querySelector('[data-preview-copy]')?.addEventListener('click',event=>{
     const url=activePreviewURL();
     if(!url)return;
@@ -3429,6 +3473,7 @@ function renderRunDetail(r){
     bindPreviewPane(r,host.querySelector('[data-run-pane="preview"]'));
     if(runDetailTab==='preview')loadRunPreview(r.id);
   }
+  hydrateFrontendPreviewFrames(host,r.id);
   bindRunScrollLocks(host,r.id,state.selectedRunNode||'');
   if(state._scrollToDrill){state._scrollToDrill=false;requestAnimationFrame(()=>{const main=host.querySelector('.run-detail-main'),drill=host.querySelector('.node-drilldown');if(main&&drill){const top=drill.getBoundingClientRect().top-main.getBoundingClientRect().top+main.scrollTop-12;main.scrollTo({top:Math.max(0,top),behavior:'smooth'});state.uiScroll&&(state.uiScroll.mainTop=Math.max(0,top))}})}
   ensureRunPages(pg.runId,pg.nodeId);
@@ -3991,6 +4036,7 @@ function bindArtifactPreview(){
     if(modal.open)return;
     artifactPreviewRequest?.abort();
     $('#artifactToastContainer').replaceChildren();
+    document.querySelectorAll('.artifact-diff-selection-comment-btn').forEach(el=>el.remove());
   });
   modal.addEventListener('pointerdown',e=>{
     if(e.target!==modal)return;
@@ -4028,6 +4074,554 @@ function openArtifactPreview({title,icon,details,url,action,download=false,loadi
   }else modal.querySelector('.artifact-close').focus();
   return artifactPreviewRequest.signal;
 }
+function isFrontendPreviewArtifact(artifact){
+  if(!artifact)return false;
+  const name=String(artifact.name||'').trim().toLowerCase();
+  const path=String(artifact.path||'').replaceAll('\\','/');
+  return name==='frontend-preview'||/\/dist\/index\.html$/i.test(path)&&/frontend-preview/i.test(name+path);
+}
+const frontendPreviewRetryAt=new Map();
+async function loadRunPreviewSessionURL(runId,signal,opts={}){
+  const controller=typeof AbortController!=='undefined'?new AbortController():null;
+  const timer=controller?setTimeout(()=>controller.abort(),30000):null;
+  const onAbort=()=>controller?.abort();
+  if(signal?.addEventListener)signal.addEventListener('abort',onAbort,{once:true});
+  const reqOpts=controller?{signal:controller.signal}:{};
+  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  try{
+    let info=await api(`/api/runs/${encodeURIComponent(runId)}/preview`,{silent:true,...reqOpts});
+    if(info?.status==='failed'){
+      const last=frontendPreviewRetryAt.get(runId)||0;
+      if(opts.forceRetry||Date.now()-last>15000){
+        frontendPreviewRetryAt.set(runId,Date.now());
+        try{
+          await api(`/api/runs/${encodeURIComponent(runId)}/preview/retry`,{method:'POST',silent:true,...reqOpts});
+          for(let i=0;i<20;i++){
+            await sleep(1000);
+            info=await api(`/api/runs/${encodeURIComponent(runId)}/preview`,{silent:true,...reqOpts});
+            if(info?.status==='ready'||info?.status==='failed'||info?.status==='skipped')break;
+          }
+        }catch(_){}
+      }
+    }
+    if(info?.status==='ready')frontendPreviewRetryAt.delete(runId);
+    if(!info||info.status!=='ready'){
+      const status=info?.status||'missing';
+      const reason=info?.error||'';
+      const label={
+        pending:'前端预览仍在构建或打包中',
+        archiving:'前端预览正在打包归档',
+        failed:'前端预览归档失败',
+        skipped:'该仓库没有可预览的前端站点',
+        expired:'前端预览已过期',
+        deleted:'前端预览已删除',
+      }[status]||`前端预览尚未就绪（${status}）`;
+      throw new Error(reason?`${label}：${reason}`:label);
+    }
+    const session=await api(`/api/runs/${encodeURIComponent(runId)}/preview/session`,{method:'POST',body:JSON.stringify({backendUrl:info.backendUrl||''}),silent:true,...reqOpts});
+    if(!session?.url)throw new Error('无法创建前端预览会话');
+    return await resolvePreviewSessionURL(session.url);
+  }finally{
+    if(timer)clearTimeout(timer);
+    if(signal?.removeEventListener)signal.removeEventListener('abort',onAbort);
+  }
+}
+function frontendPreviewFrameDoc(text,tone='loading'){
+  const color=tone==='error'?'#b42318':'#667085';
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{height:100%;margin:0}body{display:flex;align-items:center;justify-content:center;background:#fff;font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:${color};padding:24px;text-align:center}</style></head><body><div>${escapeHTML(text)}</div></body></html>`;
+}
+async function hydrateFrontendPreviewFrames(root,fallbackRunId){
+  if(!root||typeof root.querySelectorAll!=='function')return;
+  const frames=[...root.querySelectorAll('iframe[data-frontend-preview-run]')];
+  await Promise.all(frames.map(async frame=>{
+    if(frame.dataset.frontendPreviewState)return;
+    frame.dataset.frontendPreviewState='loading';
+    frame.srcdoc=frontendPreviewFrameDoc('正在加载完整前端预览…');
+    const runId=frame.dataset.frontendPreviewRun||fallbackRunId||'';
+    try{
+      const url=await loadRunPreviewSessionURL(runId);
+      if(!frame.isConnected)return;
+      frame.dataset.frontendPreviewState='ready';
+      frame.src=url;
+    }catch(err){
+      if(!frame.isConnected)return;
+      frame.dataset.frontendPreviewState='error';
+      frame.srcdoc=frontendPreviewFrameDoc(err?.message||'无法加载前端预览','error');
+    }
+  }));
+}
+function artifactIsCodePatch(artifact){
+  if(!artifact)return false;
+  if(artifact.name==='repository-patch')return true;
+  if(/\.patch$/i.test(String(artifact.path||'')))return true;
+  return String(artifact.mediaType||'').split(';')[0].trim().toLowerCase()==='text/x-diff';
+}
+function patchInventoryFromContent(content){
+  const files=[];
+  for(const line of String(content||'').split('\n')){
+    const match=line.match(/^([AMDRCT])[0-9]*\t(.+)\t(?:(\d+)\/(\d+)|binary)$/);
+    if(!match)continue;
+    const rawPath=match[2].trim();
+    const renameIdx=rawPath.indexOf(' -> ');
+    files.push({
+      status:match[1],
+      path:renameIdx>0?rawPath.slice(renameIdx+4):rawPath,
+      renameFrom:renameIdx>0?rawPath.slice(0,renameIdx):'',
+      added:Number(match[3]||0),
+      deleted:Number(match[4]||0),
+      binary:line.trimEnd().endsWith('binary'),
+    });
+  }
+  return files;
+}
+function patchStatusLabel(status){
+  return {A:'新增',M:'修改',D:'删除',R:'重命名',C:'复制',T:'类型变更'}[String(status||'').replace(/[0-9]+$/,'').toUpperCase()]||status||'修改';
+}
+function parseUnifiedDiffFiles(diff){
+  const files=[];
+  let current=null;
+  let oldNo=0,newNo=0;
+  const ensure=()=>{
+    if(!current){
+      current={path:'',oldPath:'',status:'M',renameFrom:'',lines:[],added:0,deleted:0};
+      files.push(current);
+    }
+    return current;
+  };
+  for(const raw of String(diff||'').split('\n')){
+    if(raw.startsWith('diff --git ')){
+      current={path:'',oldPath:'',status:'M',renameFrom:'',lines:[],added:0,deleted:0};
+      files.push(current);
+      const match=raw.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      if(match){current.oldPath=match[1];current.path=match[2];}
+      continue;
+    }
+    const file=ensure();
+    if(raw.startsWith('new file mode')){file.status='A';continue;}
+    if(raw.startsWith('deleted file mode')){file.status='D';continue;}
+    if(raw.startsWith('rename from ')){file.renameFrom=raw.slice(12);file.status='R';continue;}
+    if(raw.startsWith('rename to ')){file.path=raw.slice(10);file.status='R';continue;}
+    if(raw.startsWith('--- ')){
+      const path=raw.slice(4).replace(/^a\//,'');
+      if(path!=='/dev/null')file.oldPath=path;
+      continue;
+    }
+    if(raw.startsWith('+++ ')){
+      const path=raw.slice(4).replace(/^b\//,'');
+      if(path!=='/dev/null')file.path=path;
+      continue;
+    }
+    const hunk=raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if(hunk){
+      oldNo=Number(hunk[1]);newNo=Number(hunk[2]);
+      file.lines.push({type:'hunk',oldNo:'',newNo:'',text:raw});
+      continue;
+    }
+    if(/^(index |old mode |new mode |similarity index |dissimilarity index |Binary files )/.test(raw)){
+      file.lines.push({type:'meta',oldNo:'',newNo:'',text:raw});
+      continue;
+    }
+    if(raw.startsWith('+')){file.lines.push({type:'add',oldNo:'',newNo:String(newNo++),text:raw.slice(1)});file.added++;continue;}
+    if(raw.startsWith('-')){file.lines.push({type:'del',oldNo:String(oldNo++),newNo:'',text:raw.slice(1)});file.deleted++;continue;}
+    if(raw.startsWith('\\ No newline at end of file')){file.lines.push({type:'meta',oldNo:'',newNo:'',text:raw});continue;}
+    if(raw===''&&file.lines.length===0)continue;
+    file.lines.push({type:'ctx',oldNo:String(oldNo++),newNo:String(newNo++),text:raw});
+  }
+  return files.filter(file=>file.path||file.oldPath||file.lines.length);
+}
+function diffCommentAnchor(c){
+  return {
+    file:c.anchorFile||c.file,
+    side:c.anchorSide||c.side,
+    line:c.anchorLine||c.line,
+  };
+}
+const REVIEW_COMMENT_STATUS_LABEL={open:'待处理',reworking:'待确认修复',resolved:'已解决',dismissed:'已忽略'};
+async function loadReviewComments(runId,signal){
+  const data=await api(`/api/runs/${encodeURIComponent(runId)}/review-comments`,{silent:true,...(signal?{signal}:{})});
+  return Array.isArray(data?.comments)?data.comments:(Array.isArray(data)?data:[]);
+}
+async function updateReviewCommentStatus(runId,commentId,status){
+  return api(`/api/runs/${encodeURIComponent(runId)}/review-comments/${encodeURIComponent(commentId)}`,{method:'PATCH',body:JSON.stringify({status}),silent:true});
+}
+function normalizeReviewComment(c){
+  return {
+    ...c,
+    persisted:true,
+    draft:false,
+    status:c.status||'reworking',
+    line:c.line||c.endLine,
+    anchorFile:c.anchorFile||c.file,
+    anchorSide:c.anchorSide||c.side||'new',
+    anchorLine:c.anchorLine||c.endLine||c.line,
+  };
+}
+function diffLineCommentsHTML(comments,file,side,lineNo){
+  if(!comments?.length||!lineNo)return '';
+  const items=comments.filter(c=>{
+    const anchor=diffCommentAnchor(c);
+    return anchor.file===file&&anchor.side===side&&String(anchor.line)===String(lineNo);
+  });
+  return items.map(c=>{
+    const start=Number(c.startLine||c.line||0),end=Number(c.endLine||c.line||0);
+    const range=start&&end&&start!==end?`第 ${Math.min(start,end)}-${Math.max(start,end)} 行`:`第 ${escapeHTML(String(c.line||''))} 行`;
+    const quote=String(c.code||'').trim();
+    const status=String(c.status||(c.draft?'open':'reworking'));
+    const label=REVIEW_COMMENT_STATUS_LABEL[status]||status;
+    let actions='';
+    if(c.draft){
+      actions=`<button type="button" class="artifact-diff-comment-del" data-diff-delete-comment="${c.id}" title="删除评论">删除</button>`;
+    }else if(status==='reworking'){
+      actions=`<button type="button" class="artifact-diff-comment-resolve" data-diff-comment-status="resolved" data-comment-id="${escapeHTML(c.id)}" title="标记该评审项已修复">已解决</button><button type="button" class="artifact-diff-comment-del" data-diff-comment-status="dismissed" data-comment-id="${escapeHTML(c.id)}" title="忽略该评审项">忽略</button>`;
+    }else{
+      actions=`<button type="button" class="artifact-diff-comment-dismiss" data-diff-comment-status="reworking" data-comment-id="${escapeHTML(c.id)}" title="重新打开该评审项">重新打开</button>`;
+    }
+    return `<div class="artifact-diff-comment is-${escapeHTML(status)}${c.draft?' is-draft':''}" data-diff-comment-id="${escapeHTML(String(c.id))}"><div class="artifact-diff-comment-head"><span>${escapeHTML(c.file||file)} · ${c.side==='old'?'原':'新'}${range}<em class="artifact-diff-comment-status is-${escapeHTML(status)}">${escapeHTML(label)}</em></span><span class="artifact-diff-comment-actions-inline">${actions}</span></div>${quote?`<pre class="artifact-diff-comment-quote">${escapeHTML(quote.split('\n').slice(0,6).join('\n'))}${quote.split('\n').length>6?'\n…':''}</pre>`:''}<p>${escapeHTML(c.text||'')}</p></div>`;
+  }).join('');
+}
+function renderUnifiedDiffFilesHTML(files,domIds,review){
+  const comments=review?.comments||[];
+  return (files||[]).map(file=>{
+    const status=String(file.status||'M').replace(/[0-9]+$/,'').toUpperCase()||'M';
+    const displayPath=file.path||file.oldPath||'';
+    const lines=(file.lines||[]).map(line=>{
+      const type=line.type||'ctx';
+      const cls=type==='add'?'is-add':type==='del'?'is-del':type==='hunk'?'is-hunk':type==='meta'?'is-meta':'is-ctx';
+      const sign=type==='add'?'+':type==='del'?'-':type==='hunk'?'':' ';
+      const side=type==='del'?'old':'new';
+      const lineNo=type==='add'?line.newNo:type==='del'?line.oldNo:(line.newNo||line.oldNo||'');
+      const commentable=review&&lineNo&&type!=='hunk'&&type!=='meta';
+      const attrs=commentable?` data-diff-file="${escapeHTML(displayPath)}" data-diff-side="${side}" data-diff-line="${escapeHTML(String(lineNo))}" data-diff-code="${escapeHTML(String(line.text||'').slice(0,1000))}"`:'';
+      return `<div class="artifact-diff-line ${cls}"${attrs}><span class="artifact-diff-no">${escapeHTML(line.oldNo||'')}</span><span class="artifact-diff-no">${escapeHTML(line.newNo||'')}</span><span class="artifact-diff-sign">${sign}</span><span class="artifact-diff-text">${escapeHTML(line.text||'')}</span></div>${commentable?diffLineCommentsHTML(comments,displayPath,side,lineNo):''}`;
+    }).join('');
+    const key=displayPath;
+    const domId=domIds?.get(key)||'';
+    const renamed=file.renameFrom&&file.path&&file.renameFrom!==file.path;
+    return `<article class="artifact-diff-file"${domId?` id="${escapeHTML(domId)}"`:''} data-diff-file="${escapeHTML(displayPath)}">
+      <header class="artifact-diff-file-head">
+        <span class="artifact-diff-status is-${escapeHTML(status.toLowerCase())}">${escapeHTML(patchStatusLabel(status))}</span>
+        <b title="${escapeHTML(renamed?`${file.renameFrom} → ${file.path}`:displayPath)}">${escapeHTML(displayPath)}</b>
+        ${renamed?`<small>由 ${escapeHTML(file.renameFrom)} 重命名</small>`:''}
+        <span class="artifact-diff-counts"><span class="artifact-diff-stat is-add">+${Number(file.added||0)}</span><span class="artifact-diff-stat is-del">-${Number(file.deleted||0)}</span></span>
+        ${lines?`<button type="button" class="artifact-diff-toggle" data-diff-toggle aria-expanded="true" title="收起/展开代码差异">收起</button>`:''}
+      </header>
+      ${lines?`<div class="artifact-diff-code" role="region" aria-label="${escapeHTML(displayPath)} 代码差异">${lines}</div>`:'<p class="artifact-diff-note">无文本差异（可能是二进制文件或仅元数据变化）</p>'}
+    </article>`;
+  }).join('');
+}
+function bindArtifactDiffPanel(root,review,mode){
+  if(!root)return;
+  const rerender=()=>{
+    const body=root.querySelector('.artifact-body');
+    const top=body?.scrollTop||0;
+    if(mode==='modal'){typeof review?.rerender==='function'?review.rerender():null;}
+    else{
+      root.innerHTML=review?.renderPanel?review.renderPanel():renderArtifactDiffPanelHTML('',review?.sections||[],'',{review});
+      bindArtifactDiffPanel(root,review,'direct');
+    }
+    const nextBody=root.querySelector('.artifact-body');
+    if(nextBody)nextBody.scrollTop=top;
+  };
+  document.querySelectorAll('.artifact-diff-selection-comment-btn').forEach(el=>el.remove());
+  const panel=root.querySelector('.artifact-diff-panel');
+  const openSelectionEditor=(anchorLine,captured)=>{
+    if(!review||!anchorLine)return;
+    const prev=anchorLine.nextElementSibling;
+    if(prev?.classList?.contains('artifact-diff-comment-editor'))prev.remove();
+    const editor=document.createElement('div');
+    editor.className='artifact-diff-comment-editor';
+    editor.innerHTML=`<div class="artifact-diff-comment-selection">已选中 ${escapeHTML(captured.rangeLabel)}${captured.code?`：<code>${escapeHTML(captured.code.split('\n')[0].slice(0,120))}${captured.code.includes('\n')?' …':''}</code>`:''}</div><textarea rows="2" placeholder="说明选中的代码有什么问题，AI 返工时会按此修改…" aria-label="评论内容"></textarea><div class="artifact-diff-comment-actions"><button type="button" class="button ghost small" data-comment-cancel>取消</button><button type="button" class="button primary small" data-comment-save>添加评论</button></div>`;
+    anchorLine.after(editor);
+    const input=editor.querySelector('textarea');
+    input.focus();
+    editor.querySelector('[data-comment-cancel]').onclick=()=>{try{window.getSelection()?.removeAllRanges()}catch{}editor.remove()};
+    editor.querySelector('[data-comment-save]').onclick=()=>{
+      const text=input.value.trim();
+      if(!text){input.focus();return}
+      review.comments.push({
+        id:'draft-'+(review.nextId++),
+        draft:true,
+        persisted:false,
+        status:'open',
+        file:captured.file,
+        side:captured.side,
+        line:captured.endLine,
+        startLine:captured.startLine,
+        endLine:captured.endLine,
+        anchorFile:captured.file,
+        anchorSide:captured.anchorSide,
+        anchorLine:captured.anchorLine,
+        code:captured.code,
+        text,
+      });
+      try{window.getSelection()?.removeAllRanges()}catch{}
+      rerender();
+    };
+  };
+  if(panel&&review){
+    const clearSelectionButton=()=>document.querySelectorAll('.artifact-diff-selection-comment-btn').forEach(el=>el.remove());
+    const showSelectionButton=(event)=>{
+      clearSelectionButton();
+      const selection=window.getSelection?.();
+      if(!selection||selection.isCollapsed||!selection.rangeCount)return;
+      const range=selection.getRangeAt(0);
+      if(!panel.contains(range.commonAncestorContainer))return;
+      if(String(selection.toString()||'').trim()===''&&range.startContainer===range.endContainer)return;
+      const allLines=[...panel.querySelectorAll('.artifact-diff-line[data-diff-file]')];
+      const touched=allLines.filter(line=>{try{return range.intersectsNode(line)}catch{return false}});
+      if(!touched.length)return;
+      const file=touched[0].dataset.diffFile||'';
+      const lines=touched.filter(line=>line.dataset.diffFile===file);
+      if(!lines.length)return;
+      const first=lines[0],last=lines[lines.length-1];
+      const startLine=Number(first.dataset.diffLine||0),endLine=Number(last.dataset.diffLine||0);
+      const snippet=String(range.toString()||'').trim()||lines.map(line=>line.dataset.diffCode||'').join('\n');
+      const code=snippet.slice(0,1500);
+      const rangeLabel=startLine&&endLine&&startLine!==endLine?`第 ${Math.min(startLine,endLine)}-${Math.max(startLine,endLine)} 行`:`第 ${last.dataset.diffLine||''} 行`;
+      const rects=[...range.getClientRects()].filter(rect=>rect.width||rect.height);
+      const rect=rects.length?rects[rects.length-1]:(range.getBoundingClientRect().width||range.getBoundingClientRect().height?range.getBoundingClientRect():last.getBoundingClientRect());
+      const layer=root.closest('dialog')||root;
+      const button=document.createElement('button');
+      button.type='button';
+      button.className='artifact-diff-selection-comment-btn';
+      button.textContent='评论选中代码';
+      const captured={file,side:first.dataset.diffSide||'new',startLine,endLine,anchorSide:last.dataset.diffSide||'new',anchorLine:Number(last.dataset.diffLine||0),code,rangeLabel};
+      const dismiss=e=>{if(e.target!==button){button.remove();document.removeEventListener('mousedown',dismiss,true)}};
+      button.addEventListener('mousedown',e=>{e.preventDefault();e.stopPropagation()});
+      button.addEventListener('click',e=>{
+        e.preventDefault();e.stopPropagation();
+        button.remove();
+        document.removeEventListener('mousedown',dismiss,true);
+        openSelectionEditor(last,captured);
+      });
+      document.addEventListener('mousedown',dismiss,true);
+      layer.appendChild(button);
+      const modal=layer.closest('dialog')||layer;
+      const box=modal.getBoundingClientRect();
+      const bounds=box.width&&box.height?box:{left:0,top:0,right:window.innerWidth,bottom:window.innerHeight};
+      const bw=button.offsetWidth||112,bh=button.offsetHeight||28;
+      let left=rect.right-bw/2;
+      left=Math.max(bounds.left+12,Math.min(bounds.right-bw-12,left));
+      let top=rect.bottom+8;
+      if(top+bh>bounds.bottom-12)top=rect.top-bh-8;
+      top=Math.max(bounds.top+12,Math.min(bounds.bottom-bh-12,top));
+      button.style.left=Math.round(left)+'px';
+      button.style.top=Math.round(top)+'px';
+      if(event)event.stopPropagation?.();
+    };
+    let selectionTimer=null;
+    const scheduleSelection=event=>{
+      if(selectionTimer)clearTimeout(selectionTimer);
+      selectionTimer=setTimeout(()=>{selectionTimer=null;showSelectionButton(event)},0);
+    };
+    panel.addEventListener('mouseup',scheduleSelection);
+    panel.addEventListener('keyup',event=>{if(event.shiftKey&&event.key?.startsWith('Arrow'))scheduleSelection(event)});
+    panel.addEventListener('scroll',clearSelectionButton,true);
+    panel.addEventListener('mousedown',event=>{
+      if(!event.target.closest?.('.artifact-diff-selection-comment-btn'))clearSelectionButton();
+    });
+  }
+  root.querySelectorAll('[data-diff-delete-comment]').forEach(button=>{
+    button.onclick=()=>{
+      if(!review)return;
+      const target=review.comments.find(c=>String(c.id)===String(button.dataset.diffDeleteComment));
+      if(target&&!target.draft)return;
+      review.comments=review.comments.filter(c=>String(c.id)!==String(button.dataset.diffDeleteComment));
+      rerender();
+    };
+  });
+  root.querySelectorAll('[data-diff-comment-status]').forEach(button=>{
+    button.onclick=async()=>{
+      if(!review||!review.runId)return;
+      const id=button.dataset.commentId,status=button.dataset.diffCommentStatus;
+      if(!id||!status)return;
+      button.disabled=true;
+      try{
+        const res=await updateReviewCommentStatus(review.runId,id,status);
+        const updated=normalizeReviewComment({...(res?.comment||{}),id:(res?.comment?.id)||id,status:(res?.comment?.status)||status});
+        review.comments=review.comments.map(c=>String(c.id)===String(id)?{...c,...updated}:c);
+        if(typeof refreshReviewCommentPanels==='function')refreshReviewCommentPanels(review.runId);
+        rerender();
+      }catch(err){
+        button.disabled=false;
+        toast(err?.message||String(err||'更新评审项失败'),'err');
+      }
+    };
+  });
+  root.querySelectorAll('[data-diff-submit-reject]').forEach(button=>{
+    button.onclick=async()=>{
+      if(!review)return;
+      const comments=review.comments||[];
+      const drafts=comments.filter(c=>c.draft);
+      const unresolved=comments.filter(c=>!c.draft&&c.status==='reworking');
+      if(!drafts.length&&!unresolved.length)return toast('请先框选代码添加评论','err');
+      if(!review.targetId)return toast('当前节点没有配置上游返工目标','err');
+      if(button.disabled)return;
+      button.disabled=true;
+      const oldLabel=button.textContent;
+      button.textContent='正在打回…';
+      try{
+        const reason=drafts.length?'代码评审意见（请逐条修改后重新提交）':'评审项仍未解决，请按评审意见继续修改';
+        const payload={nodeId:review.nodeId,targetId:review.targetId,reason};
+        if(drafts.length){
+          payload.reviewComments=drafts.map(c=>({
+            file:c.file,
+            side:c.side||'new',
+            startLine:Number(c.startLine||c.line||0),
+            endLine:Number(c.endLine||c.line||0),
+            anchorLine:Number(c.anchorLine||c.endLine||c.line||0),
+            anchorSide:c.anchorSide||c.side||'new',
+            code:String(c.code||''),
+            text:String(c.text||''),
+          }));
+        }
+        await api(`/api/runs/${encodeURIComponent(review.runId)}/reject`,{method:'POST',body:JSON.stringify(payload)});
+        $('#artifactModal')?.close();
+        const count=drafts.length||unresolved.length;
+        toast(`已提交 ${count} 条评审项并打回到「${review.targetName||review.targetId}」`, 'ok', 3200, {data:true});
+        if(typeof refreshReviewCommentPanels==='function')refreshReviewCommentPanels(review.runId);
+        if(typeof renderApprovals==='function'&&activeViewName?.()==='approvals')await renderApprovals();
+        if(typeof refreshRuns==='function')refreshRuns(true,true);
+        if(state.drawerOpen&&state.issueDetailData?.issue&&typeof openIssueDetail==='function')openIssueDetail(state.issueDetailData.issue.id,'sop');
+      }catch(err){
+        button.disabled=false;
+        button.textContent=oldLabel;
+        toast(err?.message||String(err||'打回失败'),'err');
+      }
+    };
+  });
+  root.querySelectorAll('[data-diff-jump]').forEach(button=>{
+    button.onclick=()=>{
+      const target=document.getElementById(button.dataset.diffJump);
+      if(!target)return;
+      target.classList.remove('is-collapsed');
+      const toggle=target.querySelector('[data-diff-toggle]');
+      if(toggle){toggle.textContent='收起';toggle.setAttribute('aria-expanded','true')}
+      target.scrollIntoView({behavior:'smooth',block:'start'});
+      target.classList.remove('is-highlight');
+      requestAnimationFrame(()=>target.classList.add('is-highlight'));
+      setTimeout(()=>target.classList.remove('is-highlight'),1500);
+      root.querySelectorAll('[data-diff-jump]').forEach(item=>item.classList.toggle('is-active',item===button));
+    };
+  });
+  root.querySelectorAll('[data-diff-toggle]').forEach(button=>{
+    button.onclick=()=>{
+      const file=button.closest('.artifact-diff-file');
+      if(!file)return;
+      const collapsed=file.classList.toggle('is-collapsed');
+      button.textContent=collapsed?'展开':'收起';
+      button.setAttribute('aria-expanded',String(!collapsed));
+    };
+  });
+}
+function diffReviewReasonText(comments){
+  const lines=(comments||[]).map((c,idx)=>{
+    const start=Number(c.startLine||c.line||0),end=Number(c.endLine||c.line||0);
+    const range=start&&end&&start!==end?`第 ${Math.min(start,end)}-${Math.max(start,end)} 行`:`第 ${c.line} 行`;
+    const snippet=String(c.code||'').replace(/\s+/g,' ').trim().slice(0,300);
+    return `${idx+1}. \`${c.file}\` ${c.side==='old'?'原':'新'}${range}：${c.text}${snippet?`\n   选中代码：\`${snippet}\``:''}`;
+  });
+  return `代码评审意见（请逐条修改后重新提交）：\n${lines.join('\n')}`;
+}
+function diffReviewContext(runId,existingRun){
+  let run=existingRun;
+  if(!run&&typeof cachedRun==='function')run=cachedRun(runId);
+  if(!run)run=state.activeRun?.id===runId?state.activeRun:(state.data?.runs||[]).find(r=>r.id===runId);
+  if(!run)run=(state.approvalItems||[]).find(r=>r?.id===runId);
+  const waiting=Object.keys(run?.nodes||{}).find(id=>run.nodes[id]?.status==='waiting_approval')||'';
+  const workflow=run?.workflowSnapshot||{};
+  const nodeDef=(workflow.nodes||[]).find(n=>n.id===waiting)||{};
+  const targetId=String(nodeDef.rejectTo||'').trim();
+  const targetDef=(workflow.nodes||[]).find(n=>n.id===targetId);
+  const targetName=targetId?((typeof workflowStepDisplayName==='function'?workflowStepDisplayName(workflow,targetDef):'')||targetDef?.name||targetId):'';
+  return {runId,run,nodeId:waiting,targetId,targetName,comments:[],nextId:1,sections:[]};
+}
+async function hydrateDiffReviewComments(review,runId,signal){
+  if(!review)return;
+  try{
+    const existing=await loadReviewComments(runId,signal);
+    review.comments=(existing||[]).map(normalizeReviewComment);
+    review.nextId=1;
+  }catch(_){}
+}
+function renderArtifactDiffPanelHTML(content,sections,error,options={}){
+  const review=options?.review||null;
+  const inventory=patchInventoryFromContent(content);
+  const diffSections=Array.isArray(sections)?sections:[];
+  const parsedSections=diffSections.map(section=>({...section,files:parseUnifiedDiffFiles(section.diff||'')}));
+  const fileMap=new Map();
+  const allKeys=[];
+  for(const section of parsedSections){
+    for(const file of section.files){
+      const key=file.path||file.oldPath||'';
+      if(!key)continue;
+      if(!fileMap.has(key)){fileMap.set(key,file);allKeys.push(key);}
+    }
+  }
+  const invByPath=new Map(inventory.map(file=>[file.path,file]));
+  for(const key of allKeys){
+    const parsed=fileMap.get(key),inv=invByPath.get(key);
+    if(!inv)continue;
+    if(parsed.status==='M'&&inv.status)parsed.status=inv.status;
+    if(!parsed.renameFrom&&inv.renameFrom)parsed.renameFrom=inv.renameFrom;
+  }
+  const summaryFiles=allKeys.length?allKeys.map(key=>fileMap.get(key)):inventory;
+  const domIds=new Map();
+  let domSeq=0;
+  for(const section of parsedSections){
+    for(const file of section.files){
+      const key=file.path||file.oldPath||'';
+      if(key&&!domIds.has(key))domIds.set(key,'artifact-diff-file-'+(++domSeq));
+    }
+  }
+  const totalAdded=summaryFiles.reduce((sum,file)=>sum+Number(file.added||0),0);
+  const totalDeleted=summaryFiles.reduce((sum,file)=>sum+Number(file.deleted||0),0);
+  const inventoryHTML=summaryFiles.length?`<div class="artifact-diff-inventory">
+    <div class="artifact-diff-inventory-head">
+      <strong>本次代码改动 ${summaryFiles.length} 个文件</strong>
+      <span class="artifact-diff-stat is-add">+${totalAdded}</span>
+      <span class="artifact-diff-stat is-del">-${totalDeleted}</span>
+    </div>
+    <ul>${summaryFiles.map(file=>{
+      const status=String(file.status||'M').replace(/[0-9]+$/,'').toUpperCase()||'M';
+      const label=file.renameFrom&&file.path?`${file.renameFrom} → ${file.path}`:(file.path||file.oldPath||'');
+      const domId=domIds.get(file.path||file.oldPath||'');
+      const counts=`<span class="artifact-diff-counts">${file.binary?'二进制':`<span class="artifact-diff-stat is-add">+${Number(file.added||0)}</span><span class="artifact-diff-stat is-del">-${Number(file.deleted||0)}</span>`}</span>`;
+      const body=`<span class="artifact-diff-status is-${escapeHTML(status.toLowerCase())}">${escapeHTML(patchStatusLabel(status))}</span><code title="${escapeHTML(label)}">${escapeHTML(label)}</code>${counts}`;
+      return domId?`<li><button type="button" class="artifact-diff-jump" data-diff-jump="${escapeHTML(domId)}" title="跳到该文件差异">${body}</button></li>`:`<li>${body}</li>`;
+    }).join('')}</ul>
+  </div>`:'';
+  const problemText={
+    checkout_unavailable:'当前工作区没有可读取的仓库。',
+    baseline_unavailable:'本次运行没有可读取的仓库基准。',
+    diff_unavailable:'无法读取 Git 差异。',
+  };
+  const sectionsHTML=parsedSections.length?parsedSections.map(section=>`<section class="artifact-diff-section">
+      ${section.repository?`<h3>${escapeHTML(section.repository)}</h3>`:''}
+      ${section.truncated?`<p class="artifact-diff-note">变更超过预览大小上限，显示内容可能不完整。</p>`:''}
+      ${section.files.length?renderUnifiedDiffFilesHTML(section.files,domIds,review):`<p class="artifact-diff-note">${escapeHTML(section.problem&&Object.hasOwn(problemText,section.problem)?problemText[section.problem]:(section.diff?'没有可显示的代码差异。':'没有检测到已提交或未提交的代码改动。'))}</p>`}
+    </section>`).join(''):'';
+  const fallbackProblem=error?`<p class="artifact-diff-note" role="alert">无法读取完整代码差异：${escapeHTML(error)}。以下仅显示文件修改清单。</p>`:(parsedSections.length?'':'<p class="artifact-diff-note">无法读取工作区完整 diff（工作区可能已清理），以下仅显示文件修改清单。</p>');
+  const comments=review?.comments||[];
+  const draftCount=comments.filter(c=>c.draft).length;
+  const pendingCount=comments.filter(c=>!c.draft&&c.status==='reworking').length;
+  const actionable=draftCount+pendingCount;
+  const reviewFooter=review?`<div class="artifact-diff-review-bar" data-diff-review-bar>
+    <div class="artifact-diff-review-summary"><strong>${draftCount?`新增评论 ${draftCount} 条`:(pendingCount?`待确认评审项 ${pendingCount} 条`:'暂无评论')}${draftCount&&pendingCount?` · 待确认修复 ${pendingCount} 条`:''}</strong><small>${review.targetId?(pendingCount?`打回后将重新执行并保留待确认项`:`提交后将打回到「${escapeHTML(review.targetName||review.targetId)}」并重跑后续节点`):'当前节点未配置上游返工目标，暂时无法打回'}</small></div>
+    <button type="button" class="button primary small" data-diff-submit-reject ${actionable&&review.targetId?'':'disabled'}>${draftCount?'提交评论并打回返工':'继续打回返工'}</button>
+  </div>`:'';
+  return `<div class="artifact-diff-shell">
+    <div class="artifact-body artifact-diff-panel" data-artifact-diff-panel>
+      ${inventoryHTML}
+      ${sectionsHTML}
+      ${fallbackProblem}
+    </div>
+    ${reviewFooter}
+  </div>`;
+}
+function patchSectionsCopyText(sections){
+  return (sections||[]).filter(section=>String(section?.diff||'').trim()).map(section=>`# ${section.repository||'Repository'}\n${section.diff}`).join('\n\n');
+}
 async function previewReviewDiff(runId,opener){
   const host=$('#artifactPreview');
   const signal=openArtifactPreview({
@@ -4053,20 +4647,17 @@ async function previewReviewDiff(runId,opener){
         }
       }catch(_){}
     }
-    const problemText={
-      checkout_unavailable:lfT('当前工作区没有可读取的仓库。','The checkout is unavailable in this workspace.'),
-      baseline_unavailable:lfT('本次运行没有可读取的仓库基准。','No recorded Git baseline is available.'),
-      diff_unavailable:lfT('无法读取 Git 差异。','Git could not read the diff.'),
-    };
-    const allFiles=[];
-    for(const section of sections){for(const file of changedFiles(section.diff)){if(!allFiles.includes(file))allFiles.push(file)}}
-    const summary=allFiles.length?`<div class="artifact-review-files"><strong data-i18n-data>${escapeHTML(lfT(`AI 本次共修改 ${allFiles.length} 个文件：`,`AI changed ${allFiles.length} file(s):`))}</strong><ul>${allFiles.map(file=>`<li><code>${escapeHTML(file)}</code></li>`).join('')}</ul></div>`:'';
-    host.innerHTML=`<div class="artifact-body">${summary}${sections.map(section=>`<section class="artifact-review-diff">
-      <h3 data-i18n-data>${escapeHTML(section.repository||lfT('仓库','Repository'))}</h3>
-      ${section.truncated?`<p data-i18n-data>${escapeHTML(lfT('变更超过预览大小上限。','Changes exceed the preview size limit.'))}</p>`:''}
-      ${section.diff?`<pre class="artifact-content" data-i18n-data>${escapeHTML(section.diff)}</pre>`:''}
-      ${section.problem||!section.diff?`<p data-i18n-data>${escapeHTML(section.problem&&Object.hasOwn(problemText,section.problem)?problemText[section.problem]:lfT('没有检测到已提交或未提交的代码改动。','No committed or uncommitted code changes were found.'))}</p>`:''}
-    </section>`).join('')||`<p class="artifact-loading" data-i18n-data>${lfT('这次运行未绑定仓库。','This run has no linked repository.')}</p>`}</div>`;
+    if(!Array.isArray(sections)||!sections.length){
+      host.innerHTML=`<div class="artifact-body"><p class="artifact-loading" data-i18n-data>${escapeHTML(lfT('这次运行未绑定仓库。','This run has no linked repository.'))}</p></div>`;
+      return;
+    }
+    const review=diffReviewContext(runId);
+    await hydrateDiffReviewComments(review,runId,signal);
+    if(signal.aborted)return;
+    review.sections=sections;
+    review.renderPanel=()=>renderArtifactDiffPanelHTML('',sections,'',{review});
+    review.rerender=()=>{host.innerHTML=review.renderPanel();bindArtifactDiffPanel(host,review,'modal')};
+    review.rerender();
   }catch(error){
     if(!signal.aborted)host.innerHTML=`<p class="artifact-loading" role="alert" data-i18n-data>${escapeHTML(error.message)}</p>`;
   }
@@ -4107,6 +4698,7 @@ function runHtmlPrototypePreviewHTML(run,artifacts,activeIdx,opts={}){
   const nodeName=opts.showNodeName?(wf?.nodes?.find(n=>n.id===active.nodeId)?.name||active.nodeId||''):'';
   const previewUrl=runArtifactURL(run.id,active.id);
   const downloadUrl=runArtifactURL(run.id,active.id,{download:'1'});
+  const frontendPreview=isFrontendPreviewArtifact(active);
   const selectAttr=opts.selectAttr||'data-select-node-proto';
   const tabs=htmlList.length>1?`<div class="issue-proto-tabs">${htmlList.map((a,i)=>{
     const label=a.name||a.path||`原型 ${i+1}`;
@@ -4117,7 +4709,7 @@ function runHtmlPrototypePreviewHTML(run,artifacts,activeIdx,opts={}){
   return `<section class="issue-proto-section${extraClass}" aria-label="HTML 原型交付物">
     <div class="issue-proto-head">
       <div class="issue-proto-title">
-        <span class="req-asset-kind-pill" data-kind="html">HTML 原型</span>
+        <span class="req-asset-kind-pill" data-kind="html">${frontendPreview?'前端预览':'HTML 原型'}</span>
         <b title="${escapeHTML(active.path||active.name||'')}">${escapeHTML(active.name||active.path||'HTML 原型')}</b>
         ${nodeName?`<span class="req-asset-size">${escapeHTML(nodeName)}</span>`:''}
         <span class="req-asset-size">attempt ${active.attempt||1} · ${sizeKB} KB</span>
@@ -4129,7 +4721,7 @@ function runHtmlPrototypePreviewHTML(run,artifacts,activeIdx,opts={}){
     </div>
     ${tabs}
     <div class="issue-proto-frame-wrap">
-      <iframe class="issue-proto-frame" title="${escapeHTML(active.name||active.path||'HTML 原型预览')}" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" src="${escapeHTML(previewUrl)}"></iframe>
+      <iframe class="issue-proto-frame" title="${escapeHTML(active.name||active.path||'HTML 原型预览')}" sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-same-origin" referrerpolicy="no-referrer" ${frontendPreview?`data-frontend-preview-run="${escapeHTML(run.id)}"`:''} src="${frontendPreview?'':escapeHTML(previewUrl)}"></iframe>
     </div>
   </section>`;
 }
@@ -4151,8 +4743,10 @@ async function previewArtifact(run,artifactId,opener){
   const host=$('#artifactPreview');
   const url=runArtifactURL(run.id,artifactId);
   const declaredHtml=isHTMLArtifact(artifact);
+  const isPatch=artifactIsCodePatch(artifact);
+  const isFrontendPreview=isFrontendPreviewArtifact(artifact);
   const signal=openArtifactPreview({
-    title:artifactDeliveryName(artifact),icon:declaredHtml?'HTML':(isMarkdownArtifact(artifact)?'MD':'{}'),
+    title:artifactDeliveryName(artifact),icon:isPatch?'DIFF':declaredHtml?'HTML':(isMarkdownArtifact(artifact)?'MD':'{}'),
     details:[artifact.path,artifact.attempt?lfT(`第 ${artifact.attempt} 次执行`,`Attempt ${artifact.attempt}`):''].filter(Boolean),
     url,action:declaredHtml?lfT('下载 HTML','Download HTML'):'在新窗口打开 ↗',download:declaredHtml,loading:'正在加载交付物…',opener,
   });
@@ -4190,23 +4784,69 @@ async function previewArtifact(run,artifactId,opener){
     const content=await res.text();
     if(signal.aborted)return;
     if(artifactLooksBinary(content)){renderDownloadOnly('无法按文本显示，请下载后查看。');return}
-    const isHtml=declaredHtml||isHTMLArtifact(artifact, content);
-    const isMd=!isHtml&&isMarkdownArtifact(artifact, content);
+    let frontendPreviewUrl='';
+    let frontendPreviewError='';
+    if(isFrontendPreview&&declaredHtml){
+      try{
+        frontendPreviewUrl=await loadRunPreviewSessionURL(run.id,signal);
+      }catch(err){
+        if(signal.aborted)return;
+        frontendPreviewError=err?.message||String(err||'');
+      }
+      if(signal.aborted)return;
+    }
+    let patchSections=[];
+    let patchError='';
+    if(isPatch){
+      try{
+        let sections=await api(`/api/runs/${encodeURIComponent(run.id)}/workspace/diff?base=recorded`,{silent:true,signal});
+        if(signal.aborted)return;
+        if(!Array.isArray(sections))sections=[];
+        if(!sections.some(section=>String(section?.diff||'').trim())){
+          try{
+            const raw=await api(`/api/runs/${encodeURIComponent(run.id)}/workspace/diff`,{silent:true,signal});
+            if(!signal.aborted&&raw?.diff){
+              sections=[{repository:lfT('工作区变更（尚未提交）','Working tree changes (uncommitted)'),diff:raw.diff,truncated:!!raw.truncated}];
+            }
+          }catch(_){}
+        }
+        patchSections=sections;
+      }catch(err){
+        if(signal.aborted)return;
+        patchError=err.message||'';
+        try{
+          const raw=await api(`/api/runs/${encodeURIComponent(run.id)}/workspace/diff`,{silent:true,signal});
+          if(!signal.aborted&&raw?.diff){
+            patchSections=[{repository:lfT('工作区变更（尚未提交）','Working tree changes (uncommitted)'),diff:raw.diff,truncated:!!raw.truncated}];
+            patchError='';
+          }
+        }catch(_){}
+      }
+    }
+    const patchReview=isPatch?diffReviewContext(run.id,run):null;
+    if(patchReview){
+      await hydrateDiffReviewComments(patchReview,run.id,signal);
+      if(signal.aborted)return;
+      patchReview.sections=patchSections;
+      patchReview.rerender=()=>renderModal();
+    }
+    const isHtml=!isPatch&&(declaredHtml||isHTMLArtifact(artifact, content));
+    const isMd=!isPatch&&!isHtml&&isMarkdownArtifact(artifact, content);
     const canPreview=isHtml||isMd;
     const artReads=isMd?artifactKnowledgeReads(run, artifact):[];
     const artSummary=artReads.length?summarizeRunKnowledgeReads(artReads,[],[{name:artifact.name,path:artifact.path,content}],{scopeToTexts:true}):null;
     const iconEl=$('#artifactPreviewHeading .artifact-preview-icon');
     if(iconEl){
-      iconEl.textContent=isHtml?'HTML':(isMd?'MD':'{}');
+      iconEl.textContent=isPatch?'DIFF':isHtml?'HTML':(isMd?'MD':'{}');
       iconEl.classList.toggle('is-html',isHtml);
     }
-    let viewMode=canPreview?'preview':'source';
+    let viewMode=isPatch?'diff':(canPreview?'preview':'source');
     let viewport='desktop';
 
     function renderModal(){
       const previewHTML=isMd?(artReads.length?renderMarkdownWithKnowledgeCitations(content,artSummary,true):renderMarkdown(content)):'';
       const footerHTML=isMd&&artReads.length?artifactKnowledgeFooterHTML(artReads,artSummary):'';
-      const modeSwitchHTML=canPreview?`
+      const modeSwitchHTML=!isPatch&&canPreview?`
         <div class="artifact-view-mode">
           <button type="button" class="artifact-mode-btn ${viewMode==='preview'?'active':''}" data-mode="preview">${isHtml?'交互预览':'📖 渲染预览'}</button>
           <button type="button" class="artifact-mode-btn ${viewMode==='source'?'active':''}" data-mode="source">${isHtml?'源码':'📄 源码'}</button>
@@ -4219,11 +4859,16 @@ async function previewArtifact(run,artifactId,opener){
           <button type="button" class="button quiet small${viewport==='mobile'?' is-active':''}" data-vp="mobile">手机</button>
         </div>
       `:'';
-      const bodyHTML=isHtml&&viewMode==='preview'
-        ? `<div class="artifact-body is-html-preview"><div class="req-proto-stage is-${viewport}"><iframe class="req-proto-frame artifact-html-preview" data-artifact-html title="${escapeHTML(artifact.name||artifact.path||lfT('HTML 交付物预览','HTML deliverable preview'))}"></iframe></div></div>`
-        : (isMd&&viewMode==='preview'
-          ? `<div class="artifact-body"><div class="markdown-body">${previewHTML}</div>${footerHTML}</div>`
-          : `<div class="artifact-body"><pre class="artifact-content" data-i18n-data>${escapeHTML(content)}</pre></div>`);
+      const frontendMissingHTML=isFrontendPreview&&!frontendPreviewUrl
+        ? `<div class="artifact-body"><div class="empty-properties"><b>完整前端预览暂不可用</b><p>${escapeHTML(frontendPreviewError||'该站点尚未归档或预览已失效。')}</p><p>已为你显示入口 HTML 源码；完整页面资源需要通过归档的前端预览加载。</p><div class="run-preview-state-actions"><button type="button" class="button ghost small" data-retry-frontend-preview>重试加载预览</button><button type="button" class="button ghost small" data-download-artifact>下载文件</button></div></div></div>`
+        : '';
+      const bodyHTML=isPatch
+        ? renderArtifactDiffPanelHTML(content,patchSections,patchError,patchReview?{review:patchReview}:undefined)
+        : (isHtml&&viewMode==='preview'
+          ? (frontendMissingHTML||`<div class="artifact-body is-html-preview"><div class="req-proto-stage is-${viewport}"><iframe class="req-proto-frame artifact-html-preview" data-artifact-html title="${escapeHTML(artifact.name||artifact.path||lfT('HTML 交付物预览','HTML deliverable preview'))}"></iframe></div></div>`)
+          : (isMd&&viewMode==='preview'
+            ? `<div class="artifact-body"><div class="markdown-body">${previewHTML}</div>${footerHTML}</div>`
+            : `<div class="artifact-body"><pre class="artifact-content" data-i18n-data>${escapeHTML(content)}</pre></div>`));
       host.innerHTML=`
         <div class="artifact-preview-toolbar">
           <div class="artifact-toolbar-left">
@@ -4245,7 +4890,11 @@ async function previewArtifact(run,artifactId,opener){
       if(isHtml&&viewMode==='preview'){
         const frame=host.querySelector('[data-artifact-html]');
         if(frame){
-          if(typeof mountSandboxedHtmlFrame==='function'){
+          if(isFrontendPreview&&frontendPreviewUrl){
+            frame.setAttribute('sandbox','allow-scripts allow-forms allow-modals allow-downloads allow-same-origin');
+            frame.setAttribute('referrerpolicy','no-referrer');
+            frame.src=frontendPreviewUrl;
+          }else if(typeof mountSandboxedHtmlFrame==='function'){
             mountSandboxedHtmlFrame(frame, declaredHtml?{url}:{source:content});
           }else{
             frame.setAttribute('sandbox', declaredHtml?'allow-scripts allow-forms':'allow-scripts');
@@ -4275,8 +4924,22 @@ async function previewArtifact(run,artifactId,opener){
         };
       });
 
-      host.querySelector('[data-copy-artifact]').onclick=()=>copyText(viewMode==='preview'&&isMd&&artReads.length?formatRunTextForCopy(content,artSummary,true):content, '产物内容已复制到剪贴板');
-      host.querySelector('[data-download-artifact]').onclick=()=>downloadArtifactFile(url,artifact);
+      host.querySelector('[data-copy-artifact]').onclick=()=>copyText(isPatch?(patchSectionsCopyText(patchSections)||content):(viewMode==='preview'&&isMd&&artReads.length?formatRunTextForCopy(content,artSummary,true):content), '产物内容已复制到剪贴板');
+      host.querySelectorAll('[data-download-artifact]').forEach(btn=>btn.onclick=()=>downloadArtifactFile(url,artifact));
+      host.querySelector('[data-retry-frontend-preview]')?.addEventListener('click',async()=>{
+        const btn=host.querySelector('[data-retry-frontend-preview]');
+        if(btn){btn.disabled=true;btn.textContent='正在重新加载…'}
+        try{
+          frontendPreviewUrl=await loadRunPreviewSessionURL(run.id,signal,{forceRetry:true});
+          frontendPreviewError='';
+          viewMode='preview';
+          renderModal();
+        }catch(err){
+          frontendPreviewError=err?.message||String(err||'');
+          if(btn){btn.disabled=false;btn.textContent='重试加载预览'}
+        }
+      });
+      if(isPatch)bindArtifactDiffPanel(host,patchReview,'modal');
 
       host.querySelectorAll('.md-code-copy').forEach(b=>{
         b.onclick=()=>{

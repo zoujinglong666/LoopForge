@@ -27,6 +27,7 @@ func (e *Engine) waitApproval(runID string, node domain.WorkflowNode, msg string
 		nr.BrowserVerification = e.newBrowserVerification(runID, *r, nr)
 		e.event(r, node.ID, "gate.waiting", msg)
 	})
+	e.maybeAutoStartBrowserAcceptanceQA(runID, node.ID)
 }
 
 func (e *Engine) nodeFailed(runID string, node domain.WorkflowNode, err error, allowReject bool) {
