@@ -500,6 +500,8 @@
     const versions = RD.versions || []
     const statusTone = doc.status === 'published' && !doc.dirty ? 'success' : 'warn'
     const paths = categoryPaths()
+    const currentCategory = normalizeCategoryPath(RD.form.categoryPath || '未分类')
+    const categoryOptions = paths.includes(currentCategory) ? paths : [currentCategory, ...paths]
     return `<article class="rd-page">
       <div class="rd-page-bar">
         <div class="rd-crumb"><span>需求文档</span>${RD.form.categoryPath ? `<i>/</i><span>${esc(RD.form.categoryPath)}</span>` : ''}${editing ? `<i>/</i><b>${esc(doc.title || '未命名')}</b>` : '<i>/</i><b>新建文档</b>'}</div>
@@ -514,8 +516,7 @@
         <div class="rd-page-body">
           <input class="input rd-title-input" data-rd-field="title" value="${esc(RD.form.title || '')}" placeholder="输入文档标题…" autocomplete="off" aria-label="文档标题" />
           <div class="rd-meta-row">
-            <input class="input rd-meta-input" data-rd-field="categoryPath" list="rdCategoryOptions" value="${esc(RD.form.categoryPath || '')}" placeholder="分类路径，例如：财务/组装拆卸单" aria-label="文档分类" />
-            <datalist id="rdCategoryOptions">${paths.map((p) => `<option value="${esc(p)}"></option>`).join('')}</datalist>
+            <select class="select rd-meta-input" data-rd-field="categoryPath" aria-label="文档分类">${categoryOptions.map((p) => `<option value="${esc(p)}" ${p === currentCategory ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
             ${editing ? `<span class="hui-badge" data-size="sm" data-tone="${statusTone}">${esc(statusLabel(doc.status))}${doc.version ? ` · v${doc.version}` : ''}${doc.dirty ? ' · 有未发布修改' : ''}</span>` : '<span class="hui-badge" data-size="sm" data-tone="neutral">新文档</span>'}
             ${editing ? `<span class="rd-muted">最后更新 ${esc(fmtTime(doc.updatedAt))}</span>` : ''}
           </div>
