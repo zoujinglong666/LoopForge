@@ -105,6 +105,7 @@ function bindSharedScheduleRowActions(host){
     await opening;
     if(editorVersion===scheduleModalVersion&&$('#scheduleModal').classList.contains('open')&&$('#scheduleJobForm').elements.id.value===job.id)openSharedScheduleVersions(job.sharedTaskId,true);
   });
+  host.querySelectorAll('[data-shared-versions]').forEach(wrapButtonLoading);
 }
 function sharedScheduleFormPayload(f){
   const id=f.elements.sharedTaskId?.value;

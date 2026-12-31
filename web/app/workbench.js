@@ -1048,7 +1048,8 @@ function paintCredentialDefaults(host,catalog){
     syncCredentialDefaultActions(form);
     form.elements.executor.focus({preventScroll:true});
   };
-  form.onsubmit=event=>{event.preventDefault();void saveCredentialDefaults(form,host)};
+  form.onsubmit=event=>{event.preventDefault();return saveCredentialDefaults(form,host)};
+  wrapFormLoading(form);
   hydrateCredentialIcons(host);
 }
 async function loadCredentialDefaults(panel){
@@ -2178,7 +2179,7 @@ async function loadPlatformAccounts(host){
       </div>`;
     }).join('');
     list.querySelectorAll('[data-reset-account]').forEach(btn=>btn.onclick=()=>{resetting=Number(btn.dataset.resetAccount);render();list.querySelector('[data-reset-form] input')?.focus()});
-    list.querySelectorAll('[data-disable-account],[data-enable-account]').forEach(btn=>btn.onclick=()=>setDisabled(Number(btn.dataset.disableAccount||btn.dataset.enableAccount),!!btn.dataset.disableAccount,btn));
+    list.querySelectorAll('[data-disable-account],[data-enable-account]').forEach(btn=>{btn.onclick=()=>setDisabled(Number(btn.dataset.disableAccount||btn.dataset.enableAccount),!!btn.dataset.disableAccount,btn);wrapButtonLoading(btn)});
     const resetForm=list.querySelector('[data-reset-form]');
     if(resetForm){
       resetForm.querySelector('[data-reset-cancel]').onclick=()=>{resetting=null;render()};
@@ -2194,6 +2195,7 @@ async function loadPlatformAccounts(host){
           resetting=null;render();showCreated('reset',account?.loginName||'',password);toast('密码已重置','ok');
         }catch(err){toast(err.message,'err');resetForm.querySelectorAll('button').forEach(b=>b.disabled=false)}
       };
+      wrapFormLoading(resetForm);
     }
   };
   // 停用 ends the account's sessions and API tokens at once and blocks sign-in;
@@ -2240,6 +2242,7 @@ async function loadPlatformAccounts(host){
     }catch(err){toast(err.message,'err')}
     finally{if(submit)submit.disabled=false}
   };
+  wrapFormLoading(form);
   await load();
 }
 async function loadPlatformSharedKey(host){
@@ -2333,11 +2336,13 @@ async function loadPlatformSharedKey(host){
     }catch(err){toast(err.message,'err')}
     finally{if(submit)submit.disabled=false}
   };
+  wrapFormLoading(form);
   clear.onclick=async()=>{
     if(!await afConfirm({title:'停用共享 Key',message:'停用后，没配自己 Key 的成员将不能再用共享 Key 对话和跑 LOOP。确定停用？',danger:true,confirmText:'停用'}))return;
     try{status=await api('/api/platform/codebuddy-key',{method:'DELETE'});renderStatus();syncBootstrap();toast('共享 Key 已停用','ok')}
     catch(err){toast(err.message,'err')}
   };
+  wrapButtonLoading(clear);
 }
 async function loadPlatformAdmins(host){
   const list=host.querySelector('#platformAdminList');
@@ -2473,6 +2478,7 @@ async function loadPlatformAdmins(host){
         toast('已撤销管理员权限','ok');
       }catch(e){toast(e.message,'err')}
     });
+    list.querySelectorAll('[data-revoke-admin]').forEach(wrapButtonLoading);
   };
 
   if(searchInput){
@@ -2518,6 +2524,7 @@ async function loadPlatformAdmins(host){
       if(submitBtn)submitBtn.disabled=false;
     }
   };
+  wrapFormLoading(form);
 }
 
 

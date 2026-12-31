@@ -95,6 +95,7 @@ async function loadPlatformSyncConfig(host) {
       busy = false;
     }
   };
+  wrapFormLoading(form);
 
   try {
     render(await api(platformSyncConfigEndpoint, {silent: true}));

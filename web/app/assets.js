@@ -145,7 +145,7 @@ function renderAssetDetailHead(a){
   $$('#assetDetailPane [data-asset-back], #assetDetailPane [data-asset-cancel]').forEach(el=>el.onclick=e=>{e.preventDefault();closeAssetDetail()});
   const share=head.querySelector('[data-asset-share]');if(share)share.onclick=()=>toggleAssetShare(a.id);
   const more=$('#assetMoreBtn');if(more)more.onclick=e=>{e.stopPropagation();$('#assetMoreMenu')?.classList.contains('is-open')?closeAssetMenu(true):openAssetMenu()};
-  const del=head.querySelector('[data-asset-delete]');if(del)del.onclick=()=>{if(del.disabled)return;closeAssetMenu();deleteAsset(a.id)};
+  const del=head.querySelector('[data-asset-delete]');if(del){del.onclick=()=>{if(del.disabled)return;closeAssetMenu();return deleteAsset(a.id)};wrapButtonLoading(del)}
   bindAssetDetailChrome();
   updateAssetStuck();
 }

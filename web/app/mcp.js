@@ -332,6 +332,7 @@ function renderMCPManagement(){
   grid.querySelectorAll('[data-mcp-edit]').forEach(button=>button.onclick=()=>openCustomMCPModal(state.data.mcpServers.find(item=>item.id===button.dataset.mcpEdit)));
   grid.querySelectorAll('[data-mcp-probe]').forEach(button=>button.onclick=()=>probeInstalledMCP(button.dataset.mcpProbe,button));
   grid.querySelectorAll('[data-mcp-remove]').forEach(button=>button.onclick=()=>removeInstalledMCP(button.dataset.mcpRemove,button));
+  grid.querySelectorAll('[data-mcp-install],[data-mcp-probe],[data-mcp-remove]').forEach(wrapButtonLoading);
   bindPager(grid);
 }
 async function removeInstalledMCP(id,button){

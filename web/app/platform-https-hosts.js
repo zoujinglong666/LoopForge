@@ -158,6 +158,7 @@ async function loadPlatformHTTPSHosts(host) {
       toast(lfT('已保存 HTTPS 主机授权', 'HTTPS host authorization saved'), 'ok');
     });
   };
+  wrapFormLoading(form);
   list.onclick = event => {
     const button = event.target.closest('button');
     if (!button || busy) return;
@@ -280,6 +281,7 @@ async function loadPlatformHTTPHosts(host) {
       toast(lfT('已授权 HTTP 主机', 'HTTP host authorized'), 'ok');
     });
   };
+  wrapFormLoading(form);
   list.onclick = event => {
     const button = event.target.closest('[data-http-host-revoke]');
     if (!button) return;

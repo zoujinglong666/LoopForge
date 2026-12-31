@@ -1377,7 +1377,7 @@ function defaultSOPForIssue(issue){
   if(projectSOP&&knownSOP(projectSOP))return projectSOP;
   return inRunnable('requirement-development-production')?'requirement-development-production':(runnable[0]?.id||'requirement-development-production');
 }
-function bindIssueTriggers(root=document){root.querySelectorAll('[data-trigger-issue]').forEach(button=>{button.onclick=e=>{e.stopPropagation();e.preventDefault();triggerIssue(button.dataset.triggerIssue)}})}
+function bindIssueTriggers(root=document){root.querySelectorAll('[data-trigger-issue]').forEach(button=>{button.onclick=e=>{e.stopPropagation();e.preventDefault();triggerIssue(button.dataset.triggerIssue)};wrapButtonLoading(button)})}
 async function resumeRun(runId,fromEl){
   if(!runId)return toast('没有可继续的运行');
   const issue=(state.data.issues||[]).find(i=>i.id===issueIdForRun(runId));

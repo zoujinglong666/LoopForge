@@ -1286,11 +1286,14 @@ function actionBusyStart(button){
   if(!button)return false;
   if(button.disabled)return false;
   button.disabled=true;
+  button.classList.add('is-loading');
   button.setAttribute('aria-busy','true');
   return true;
 }
 function actionBusyEnd(button){
   if(!button)return;
+  delete button.dataset.loadingBusy;
+  button.classList.remove('is-loading');
   button.disabled=false;
   button.removeAttribute('aria-busy');
 }
@@ -1504,13 +1507,13 @@ async function hydrateDecisionFocus(root){
       const diffBox=panel.querySelector('[data-decision-diff]');
       if(diffBox){
         diffBox.innerHTML=decisionDiffSummaryHTML(files,runId,run);
-        diffBox.querySelectorAll('[data-decision-open-diff]').forEach(btn=>btn.onclick=()=>{if(typeof previewReviewDiff==='function')previewReviewDiff(btn.dataset.decisionOpenDiff,btn)});
+        diffBox.querySelectorAll('[data-decision-open-diff]').forEach(btn=>{btn.onclick=()=>{if(typeof previewReviewDiff==='function')previewReviewDiff(btn.dataset.decisionOpenDiff,btn)};wrapButtonLoading(btn)});
       }
     }else if(diffError||hasRepositories){
       const diffBox=panel.querySelector('[data-decision-diff]');
       if(diffBox){
         diffBox.innerHTML=`<p class="decision-empty" data-i18n-data>${lfT('当前工作区改动暂不可读取（可能已回收），仍可打开 Diff 查看已记录内容。','The workspace diff is unavailable right now (the workspace may be recycled). Open the diff to review recorded changes.')}</p><button type="button" class="button ghost small" data-decision-open-diff="${escapeHTML(runId)}">${escapeHTML(lfT('查看完整 Diff','Open full diff'))}</button>`;
-        diffBox.querySelectorAll('[data-decision-open-diff]').forEach(btn=>btn.onclick=()=>{if(typeof previewReviewDiff==='function')previewReviewDiff(btn.dataset.decisionOpenDiff,btn)});
+        diffBox.querySelectorAll('[data-decision-open-diff]').forEach(btn=>{btn.onclick=()=>{if(typeof previewReviewDiff==='function')previewReviewDiff(btn.dataset.decisionOpenDiff,btn)};wrapButtonLoading(btn)});
       }
     }
     const previewBox=panel.querySelector('[data-decision-preview]');
@@ -1544,6 +1547,7 @@ function bindWaitingActions(root){
   root.querySelectorAll('[data-decline-retry]').forEach(b=>b.onclick=()=>declineRetry(b.dataset.declineRetry,b.dataset.node,b));
   bindPausedResumeActions(root);
   root.querySelectorAll('[data-refresh-run-sop]').forEach(b=>b.onclick=()=>refreshRunSOP(b.dataset.refreshRunSop));
+  guardButtonLoading(root,'button');
 }
 function approvalItems(){
   const waiting=scopedRuns((state.data.runs||[]).filter(r=>{

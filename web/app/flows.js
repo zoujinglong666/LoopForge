@@ -223,7 +223,7 @@ function renderFlowHeader(){
           :lfT('副本已保留，角色目录加载失败','Copy saved. Could not load the role catalog.');
       roleNotice.innerHTML=`<span data-copy-role-status role="status">${escapeHTML(summary)}</span>${loading?'':`<button type="button" class="fd-btn sm ghost" data-reload-copy-roles>${lfT('重新加载角色','Reload roles')}</button>`}`;
       const retry=roleNotice.querySelector('[data-reload-copy-roles]');
-      if(retry)retry.onclick=async()=>notifyWorkflowCopy(await reloadCopiedWorkflowRoles(wf));
+      if(retry){retry.onclick=async()=>notifyWorkflowCopy(await reloadCopiedWorkflowRoles(wf));wrapButtonLoading(retry)}
     }
   }
   const chip=$('#sandboxChip');
@@ -1731,6 +1731,7 @@ function openSOPWizard(){
     $('#sopCreateModal').classList.remove('open');
     openNativeChatSearch();
   };
+  wrapButtonLoading(importFromChat);
   $('#sopRefreshSandboxes').onclick=refreshSOPSandboxes;
   const generic=(state.data.workflows||[]).filter(w=>catalogGeneric(w));
   const recommended=(state.data.workflows||[]).filter(w=>!catalogGeneric(w)&&w.status!=='archived'&&['issue-fix-production','requirement-development-production'].includes(w.id));

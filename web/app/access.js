@@ -415,7 +415,7 @@ function renderAccessTokens(openCreate=false){
     }
     copyMcpPromptForToken(base,id,b);
   });
-  body.querySelectorAll('[data-revoke-token]').forEach(b=>b.onclick=()=>revokePersonalToken(b.dataset.revokeToken));
+  body.querySelectorAll('[data-revoke-token]').forEach(b=>{b.onclick=()=>revokePersonalToken(b.dataset.revokeToken);wrapButtonLoading(b)});
   window.AgentFlowHarnessIcons?.hydrate(body);
   if(restoreFocusSelector){
     body.querySelector(restoreFocusSelector)?.focus?.({preventScroll:true});

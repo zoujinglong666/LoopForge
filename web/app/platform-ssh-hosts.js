@@ -159,6 +159,7 @@ async function loadPlatformSSHHosts(host){
       setBusy(false);
     }
   };
+  wrapFormLoading(form);
   list.onclick=async(event)=>{
     if(busy)return;
     const edit=event.target.closest('[data-ssh-host-edit]');

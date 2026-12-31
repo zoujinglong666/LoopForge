@@ -90,12 +90,13 @@ async function loadPlatformPublicURL(host) {
   fill.onclick = () => { field.value = location.origin; field.focus(); };
   form.onsubmit = event => {
     event.preventDefault();
-    change(async () => {
+    return change(async () => {
       const view = await api(platformPublicURLEndpoint, {method: 'PUT', body: JSON.stringify({value: field.value.trim()})});
       toast(view.warning || lfT('外部访问地址已保存', 'Public address saved'), view.warning ? 'err' : 'ok');
       return view;
     });
   };
+  wrapFormLoading(form);
   clear.onclick = async () => {
     if (busy || !await afConfirm({
       title: lfT('清除外部访问地址', 'Clear public address'),
@@ -114,6 +115,7 @@ async function loadPlatformPublicURL(host) {
       return view;
     });
   };
+  wrapButtonLoading(clear);
 
   try {
     render(await api(platformPublicURLEndpoint, {silent: true}));

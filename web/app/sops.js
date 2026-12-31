@@ -298,7 +298,7 @@ async function renderWorkflowStartPreflight(host,workflow,options={}){
   if(options.draft){
     result.insertAdjacentHTML('afterbegin',`<p>${lfT('正在核对未保存的画布，检查不会保存草稿。','This check uses the unsaved canvas without saving it.')}</p>${options.onSaved?`<button type="button" class="button ghost small" data-check-save>${lfT('保存草稿后准备运行','Save draft to prepare a run')}</button>`:''}`);
     const save=result.querySelector('[data-check-save]');
-    if(save)save.onclick=async()=>{
+    if(save){save.onclick=async()=>{
       save.disabled=true;
       try{
         const saved=await saveWorkflow();
@@ -306,7 +306,7 @@ async function renderWorkflowStartPreflight(host,workflow,options={}){
       }catch{
         if(current())save.disabled=false;
       }
-    };
+    };wrapButtonLoading(save)}
   }
   status.textContent=lfT('正在检查当前配置…','Checking current configuration…');
   try{

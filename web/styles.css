@@ -346,3 +346,7 @@ input::placeholder,textarea::placeholder{color:var(--muted-2)}
 .artifact-diff-risk-tag{font-size:10.5px;font-weight:600;color:var(--hui-error,#b91c1c);margin-left:4px}
 .artifact-diff-panel [hidden]{display:none!important}
 button[aria-busy="true"]{opacity:.65;cursor:progress}
+button.is-loading{pointer-events:none;cursor:progress}
+button.is-loading::before{content:"";display:inline-block;width:12px;height:12px;margin-right:6px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-2px;box-sizing:border-box;animation:lfButtonSpin .7s linear infinite}
+@keyframes lfButtonSpin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){button.is-loading::before{animation:none;border-right-color:currentColor;opacity:.6}}

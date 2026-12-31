@@ -698,6 +698,7 @@ function bindIssueRowActions(root=document){
   root.querySelectorAll('[data-chat-issue]').forEach(button=>button.onclick=e=>{e.stopPropagation();openIssueInChatById(button.dataset.chatIssue)});
   root.querySelectorAll('[data-rerun-from-here]').forEach(button=>button.onclick=e=>{e.stopPropagation();openRerunFromNode(state.issueDetailData?.run,button.dataset.rerunFromHere)});
   root.querySelectorAll('[data-close-issue]').forEach(button=>button.onclick=e=>{e.stopPropagation();closeIssueById(button.dataset.closeIssue)});
+  guardButtonLoading(root,'button');
 }
 // Lanes that decide a requirement's current stage. A LOOP the requirement no
 // longer binds (orphan) is history once it has finished: the drawer lists it

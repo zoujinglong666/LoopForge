@@ -81,6 +81,76 @@ function bindPager(root){
   });
 }
 
+function beginButtonLoading(button){
+  if(!button)return ()=>{};
+  if(button.dataset.loadingBusy==='1')return null;
+  const previousDisabled=button.disabled;
+  button.dataset.loadingBusy='1';
+  button.classList.add('is-loading');
+  button.setAttribute('aria-busy','true');
+  let done=false;
+  return ()=>{
+    if(done)return;
+    done=true;
+    delete button.dataset.loadingBusy;
+    button.classList.remove('is-loading');
+    button.removeAttribute('aria-busy');
+    if(button.isConnected&&!button.dataset.keepBusy)button.disabled=previousDisabled;
+  };
+}
+async function withButtonLoading(button, task){
+  const restore=beginButtonLoading(button);
+  if(!restore)return undefined;
+  try{return await task()}finally{restore()}
+}
+function wrapButtonLoading(button){
+  if(!button)return button;
+  const handler=button.onclick;
+  if(typeof handler!=='function'||handler.__lfLoadingWrapped)return button;
+  const wrapped=function(event){
+    if(this.dataset.loadingBusy==='1'||this.disabled){event?.preventDefault?.();return;}
+    const restore=beginButtonLoading(this);
+    if(!restore){event?.preventDefault?.();return;}
+    let result;
+    try{result=handler.call(this,event);}catch(error){restore();throw error;}
+    if(result&&typeof result.then==='function'){Promise.resolve(result).finally(()=>restore());}
+    else restore();
+    return result;
+  };
+  wrapped.__lfLoadingWrapped=true;
+  button.onclick=wrapped;
+  return button;
+}
+function wrapFormLoading(form){
+  if(!form)return form;
+  const handler=form.onsubmit;
+  if(typeof handler!=='function'||handler.__lfLoadingWrapped)return form;
+  const wrapped=function(event){
+    if(form.dataset.loadingBusy==='1'){event?.preventDefault?.();return;}
+    const button=form.querySelector('button[type="submit"],button.primary');
+    if(button&&button.dataset.loadingBusy==='1'){event?.preventDefault?.();return;}
+    form.dataset.loadingBusy='1';
+    const restoreButton=beginButtonLoading(button);
+    const restore=()=>{delete form.dataset.loadingBusy;if(restoreButton)restoreButton();};
+    let result;
+    try{result=handler.call(this,event);}catch(error){restore();throw error;}
+    if(result&&typeof result.then==='function'){Promise.resolve(result).finally(()=>restore());}
+    else restore();
+    return result;
+  };
+  wrapped.__lfLoadingWrapped=true;
+  form.onsubmit=wrapped;
+  return form;
+}
+function guardButtonLoading(root=document, selector){
+  if(!root||typeof root.querySelectorAll!=='function')return;
+  root.querySelectorAll(selector||'button.button,button[type="submit"],button.primary,button.danger,button.credential-btn').forEach(wrapButtonLoading);
+}
+function guardFormLoading(root=document){
+  if(!root||typeof root.querySelectorAll!=='function')return;
+  root.querySelectorAll('form').forEach(wrapFormLoading);
+}
+
 let apiInflight=0, toastTimer=null;
 async function api(path, options={}) {
   const {silent, ...fetchOpts}=options;
@@ -1669,6 +1739,8 @@ function bind(){
     });
   });
   bindGlobalModals();
+  guardFormLoading(document);
+  guardButtonLoading(document);
 }
 function bindGlobalModals(){
   bindConfirmModal($('#confirmModal'));

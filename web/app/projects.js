@@ -219,6 +219,7 @@ function renderProjectList(){
   host.querySelectorAll('[data-project-open]').forEach(card=>{card.onclick=()=>openProjectAdminDetail(card.dataset.projectOpen);card.onkeydown=e=>{if(e.target===card&&(e.key==='Enter'||e.key===' ')){e.preventDefault();openProjectAdminDetail(card.dataset.projectOpen)}}});
   host.querySelectorAll('[data-project-join]').forEach(b=>b.onclick=e=>{e.stopPropagation();applyProjectJoin(b.dataset.projectJoin)});
   host.querySelectorAll('[data-project-join-withdraw]').forEach(b=>b.onclick=e=>{e.stopPropagation();withdrawProjectJoin(Number(b.dataset.projectJoinWithdraw))});
+  host.querySelectorAll('[data-project-join],[data-project-join-withdraw]').forEach(wrapButtonLoading);
   loadProjectJoinRequests();
   host.querySelectorAll('[data-project-new]').forEach(b=>b.onclick=()=>openProjectWizard());
   host.querySelectorAll('[data-project-browse-all]').forEach(b=>b.onclick=()=>{state.projectAdminFilter='all';renderProjectList()});
