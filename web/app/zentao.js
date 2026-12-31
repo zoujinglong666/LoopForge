@@ -660,6 +660,8 @@
 
   async function refreshAll() {
     if (ZT.loading) return
+    const refreshBtn = document.getElementById('ztRefresh')
+    const restoreRefresh = refreshBtn ? beginButtonLoading(refreshBtn) : null
     ZT.loading = true
     ztRender()
     try {
@@ -676,6 +678,7 @@
     } finally {
       ZT.loading = false
       ztRender()
+      if (restoreRefresh) restoreRefresh()
     }
   }
 
@@ -2005,7 +2008,7 @@
 
   window.loadZentaoView = async function loadZentaoView() {
     const refreshBtn = document.getElementById('ztRefresh')
-    if (refreshBtn) refreshBtn.onclick = () => refreshAll()
+    if (refreshBtn) { refreshBtn.onclick = () => refreshAll(); wrapButtonLoading(refreshBtn) }
     const toggle = document.getElementById('ztToggleSettings')
     if (toggle) toggle.onclick = () => { ZT.settingsOpen = !ZT.settingsOpen; ztRender() }
     const importBtn = document.getElementById('ztImportGitlab')
@@ -2018,10 +2021,8 @@
         else if (ZT.importOpen) closeImportModal()
       })
     }
-    if (!ZT.loaded && !ZT.loading) {
-      await refreshAll()
-    } else {
-      ztRender()
-    }
+    // Refresh every time the view is entered so the ZenTao bug list is not
+    // stuck on the first snapshot loaded in this browser session.
+    await refreshAll()
   }
 })();
