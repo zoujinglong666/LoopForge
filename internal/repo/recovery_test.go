@@ -86,12 +86,16 @@ func TestLightweightIssueAndRunVisibilityQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	if err := s.PutIssue(domain.Issue{ID: "iss-vis", ProjectID: "proj-vis", Title: "visibility"}); err != nil {
+	if err := s.PutIssue(domain.Issue{ID: "iss-vis", ProjectID: "proj-vis", Title: "visibility", Status: "todo", Source: "github", LatestTaskID: "task-1"}); err != nil {
 		t.Fatal(err)
 	}
 	projects := s.IssueProjects()
 	if projects["iss-vis"] != "proj-vis" {
 		t.Fatalf("issue projects = %+v", projects)
+	}
+	links := s.IssueTaskLinks()
+	if link := links["iss-vis"]; link.Status != "todo" || link.Source != "github" || link.LatestTaskID != "task-1" {
+		t.Fatalf("issue task links = %+v", links)
 	}
 	run := domain.Run{
 		ID: "run-vis", Status: "succeeded",

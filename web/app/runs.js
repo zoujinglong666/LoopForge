@@ -151,7 +151,7 @@ function startPollingFallback(id){
   const tick=async()=>{
     if(state.poll!==timer||busy)return;
     if(!relevant()){stop();return}
-    if(document.hidden)return;
+    if(typeof document!=='undefined'&&document.hidden)return;
     busy=true;
     try{
       const run=await api(`/api/runs/${encodeURIComponent(id)}`,{silent:true});
@@ -193,13 +193,17 @@ async function refreshRuns(background=false,runsView=false){
       const list=sortRunsDescending(await api('/api/runs',opt));
       state.data.runs=list;
       updateApprovalBadge();
+      const queuedPoll=runsView&&background;
       const needContext=runsView||!background;
       if(!needContext)renderRuns();
       if(needContext){
-        const contextOpt=runsView?{silent:true}:opt;
-        const [tasks,issues]=await Promise.all([api('/api/tasks',contextOpt),api('/api/issues',contextOpt)]);
-        state.data.tasks=tasks;
-        state.data.issues=issues;
+        const reuseContext=queuedPoll&&Array.isArray(state.data.tasks)&&Array.isArray(state.data.issues);
+        if(!reuseContext){
+          const contextOpt=runsView?{silent:true}:opt;
+          const [tasks,issues]=await Promise.all([api('/api/tasks',contextOpt),api('/api/issues',contextOpt)]);
+          state.data.tasks=tasks;
+          state.data.issues=issues;
+        }
         const showingRuns=activeViewName()==='runs';
         if(!runsView||showingRuns)renderRuns();
         // A direct run link can finish loading before its requirement metadata.

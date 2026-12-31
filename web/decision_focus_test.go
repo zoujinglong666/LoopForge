@@ -33,6 +33,11 @@ eval(code.slice(code.indexOf('const lfHydrationCache='), code.indexOf('async fun
   invalidateHydration('run-a');
   await cachedHydration('comments:run-b', 10000, loader);
   assert.equal(calls, 3, 'other runs stay cached');
+  let failedCalls = 0;
+  const failing = async () => { failedCalls++; throw new Error('gone'); };
+  await assert.rejects(cachedHydration('diff:run-a', 10000, failing));
+  await assert.rejects(cachedHydration('diff:run-a', 10000, failing));
+  assert.equal(failedCalls, 1, 'recent failures are cached briefly to avoid re-requesting');
 })().catch(error => { console.error(error); process.exit(1); });
 `
 	out, err := exec.Command(node, "-e", script).CombinedOutput()

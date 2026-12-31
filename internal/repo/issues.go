@@ -136,6 +136,43 @@ func (r *IssuesRepo) IssueProjects() map[string]string {
 	return out
 }
 
+// IssueTaskLink is the lightweight projection used by the periodic
+// task-to-issue status sync. It avoids decoding full issue payloads on every
+// steady-state poll while preserving the exact issue status derivation.
+type IssueTaskLink struct {
+	ID            string `gorm:"column:id"`
+	Status        string `gorm:"column:status"`
+	Source        string `gorm:"column:source"`
+	ExternalState string `gorm:"column:external_state"`
+	DeliveryState string `gorm:"column:delivery_state"`
+	LatestTaskID  string `gorm:"column:latest_task_id"`
+}
+
+// IssueTaskLinks returns the fields needed to decide whether an issue's
+// derived status or latest task link changed. No description or other heavy
+// payload fields are loaded.
+func (r *IssuesRepo) IssueTaskLinks() map[string]IssueTaskLink {
+	statusExpr := r.sqlPayloadJSONText("status")
+	sourceExpr := r.sqlPayloadJSONText("source")
+	externalExpr := r.sqlPayloadJSONText("externalRef.externalState")
+	deliveryExpr := r.sqlPayloadJSONText("deliveryState")
+	latestExpr := r.sqlPayloadJSONText("latestTaskId")
+	var rows []IssueTaskLink
+	err := r.DB.Table("issues").Select(
+		"id, "+statusExpr+" AS status, "+sourceExpr+" AS source, "+
+			externalExpr+" AS external_state, "+deliveryExpr+" AS delivery_state, "+
+			latestExpr+" AS latest_task_id").
+		Find(&rows).Error
+	if err != nil {
+		return map[string]IssueTaskLink{}
+	}
+	out := make(map[string]IssueTaskLink, len(rows))
+	for _, row := range rows {
+		out[row.ID] = row
+	}
+	return out
+}
+
 func (r *IssuesRepo) Issue(id string) (domain.Issue, bool) {
 	var row issueRow
 	if err := r.DB.Where("id = ?", id).Take(&row).Error; err != nil {

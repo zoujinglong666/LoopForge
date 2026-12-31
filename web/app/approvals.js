@@ -197,6 +197,11 @@ function ensureBrowserQAPoll(runId,nodeId){
       browserQAPollTimers[key]=setTimeout(tick,2000);
       return;
     }
+    const boxes=()=>[...document.querySelectorAll('[data-browser-qa-run]')].filter(box=>box.dataset.browserQaRun===runId&&(!box.dataset.browserQaNode||box.dataset.browserQaNode===nodeId));
+    if(!boxes().length){
+      delete browserQAPollTimers[key];
+      return;
+    }
     tries++;
     let data=null;
     try{data=await loadBrowserQA(runId,nodeId)}catch(_){}
@@ -207,8 +212,7 @@ function ensureBrowserQAPoll(runId,nodeId){
       try{await refreshRunAfterBrowserAcceptance(runId)}catch(_){}
       return;
     }
-    const boxes=[...document.querySelectorAll('[data-browser-qa-run]')].filter(box=>box.dataset.browserQaRun===runId&&(!box.dataset.browserQaNode||box.dataset.browserQaNode===nodeId));
-    boxes.forEach(box=>renderBrowserQAPanel(box,runId,nodeId,data));
+    boxes().forEach(box=>renderBrowserQAPanel(box,runId,nodeId,data));
     browserQAPollTimers[key]=setTimeout(tick,2000);
   };
   browserQAPollTimers[key]=setTimeout(tick,1200);
@@ -1299,7 +1303,7 @@ async function retryWaitingNode(runId,nodeId,fromEl){
   if(fromEl)fromEl.disabled=true;
   try{await requestRunActivation(runId,'retry',withHumanContext({nodeId,reason,context}));const run=await syncRunControlState(runId);toast(runControlToast(run,'已确认重试本节点'),'ok');renderApprovals(true);if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}finally{actionBusyEnd(fromEl)}
 }
-async function declineRetry(runId,nodeId){if(queuedRunActionBlocked(runId))return;if(!await afConfirm({title:'放弃重试确认',message:'确定不重试？本节点将失败，整条 LOOP 停止。',confirmText:'确认不重试',danger: true}))return;try{await api(`/api/runs/${runId}/decline-retry`,{method:'POST',body:JSON.stringify({nodeId})});toast('已选择不重试，节点失败','ok');renderApprovals(true);if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
+async function declineRetry(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;if(fromEl?.disabled)return;if(fromEl)fromEl.disabled=true;try{if(!await afConfirm({title:'放弃重试确认',message:'确定不重试？本节点将失败，整条 LOOP 停止。',confirmText:'确认不重试',danger: true}))return;await api(`/api/runs/${runId}/decline-retry`,{method:'POST',body:JSON.stringify({nodeId})});toast('已选择不重试，节点失败','ok');renderApprovals(true);if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}finally{actionBusyEnd(fromEl)}}
 async function pauseRun(runId){
   if(queuedRunActionBlocked(runId))return;
   if(!await afConfirm({title:lfT('暂停运行确认','Pause run'),message:lfT('确定暂停当前运行？正在执行的节点会安全中断，工作区会保留，稍后可补充信息后继续。','Pause this run? Running steps will be safely interrupted and the workspace will be preserved so you can add context and resume later.'),confirmText:lfT('确认暂停','Pause')}))return;
@@ -1535,7 +1539,7 @@ function bindWaitingActions(root){
   root.querySelectorAll('[data-retry-node]').forEach(b=>b.onclick=()=>retryWaitingNode(b.dataset.retryNode,b.dataset.node,b));
   root.querySelectorAll('[data-pass-node]').forEach(b=>b.onclick=()=>passFailedNode(b.dataset.passNode,b.dataset.node,b));
   root.querySelectorAll('[data-run-recovery-new]').forEach(b=>b.onclick=()=>restartWithCurrentConfig(b.dataset.runRecoveryNew));
-  root.querySelectorAll('[data-decline-retry]').forEach(b=>b.onclick=()=>declineRetry(b.dataset.declineRetry,b.dataset.node));
+  root.querySelectorAll('[data-decline-retry]').forEach(b=>b.onclick=()=>declineRetry(b.dataset.declineRetry,b.dataset.node,b));
   bindPausedResumeActions(root);
   root.querySelectorAll('[data-refresh-run-sop]').forEach(b=>b.onclick=()=>refreshRunSOP(b.dataset.refreshRunSop));
 }

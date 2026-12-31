@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/repo"
 
 	"github.com/gin-gonic/gin"
 )
@@ -175,12 +176,54 @@ func latestTaskByIssue(tasks []domain.Task) map[string]domain.Task {
 	return latest
 }
 
+// issueStatusFromLink mirrors issueStatusFromLatestTask using the lightweight
+// projection so unchanged issues never require decoding their full payload.
+func issueStatusFromLink(link repo.IssueTaskLink, taskStatus string) string {
+	if strings.EqualFold(link.Status, "closed") {
+		return "closed"
+	}
+	source := strings.ToLower(strings.TrimSpace(link.Source))
+	state := strings.ToLower(strings.TrimSpace(link.ExternalState))
+	if (source == "gongfeng" || source == "tapd" || source == "github") && (state == "closed" || state == "已关闭") {
+		return "closed"
+	}
+	if strings.EqualFold(strings.TrimSpace(link.DeliveryState), "merged") {
+		return "done"
+	}
+	switch taskStatus {
+	case "running":
+		return "in_progress"
+	case "completed":
+		if link.Status == "done" {
+			return "done"
+		}
+		return "in_review"
+	case "failed":
+		return "blocked"
+	case "cancelled":
+		if link.Status == "done" {
+			return "done"
+		}
+		return "cancelled"
+	default:
+		return link.Status
+	}
+}
+
 // syncIssuesToLatestTask points every issue at its latest task and derives the
 // issue status from it, patching only issues whose linkage or status changed.
 func (h *tasksHandlers) syncIssuesToLatestTask(latest map[string]domain.Task) {
-	for _, issue := range h.repo.Issues() {
-		task, ok := latest[issue.ID]
+	links := h.repo.IssueTaskLinks()
+	for issueID, task := range latest {
+		link, ok := links[issueID]
 		if !ok {
+			continue
+		}
+		if link.LatestTaskID == task.ID && link.Status == issueStatusFromLink(link, task.Status) {
+			continue
+		}
+		issue, found := h.repo.Issue(issueID)
+		if !found {
 			continue
 		}
 		next := issue

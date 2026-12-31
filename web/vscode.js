@@ -101,7 +101,7 @@
   async function prepareEnvironment(){
     if(preparingEnvironment||!editing)return;
     clearTimeout(environmentRetry);environmentRetry=0;preparingEnvironment=true;environmentEpoch++;paintEnvironment({status:'preparing'});
-    environmentPoll=setInterval(()=>refreshEnvironment().catch(()=>{}),1500);
+    environmentPoll=setInterval(()=>{if(!document.hidden)refreshEnvironment().catch(()=>{})},1500);
     try {
       const result = await action('preparation', {}, 10 * 60 * 1000);
       environmentEpoch++;

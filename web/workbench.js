@@ -576,8 +576,11 @@
 
   function schedule() {
     clearInterval(timer);
-    timer = setInterval(() => { refreshActive().catch(() => {}); }, 2000);
+    timer = setInterval(() => { if (!document.hidden) refreshActive().catch(() => {}); }, 2000);
   }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshActive().catch(() => {});
+  });
 
   async function confirmDraft(messageId, index) {
     const s = space();
