@@ -2359,6 +2359,21 @@ func TestPlatformAdminEnhancedUI(t *testing.T) {
 	if !strings.Contains(string(v4css), ".platform-admin-panel") || !strings.Contains(string(v4css), ".platform-admin-layout") {
 		t.Fatal("product-v4.css must include platform-admin-panel and platform-admin-layout in full-width adaptive rules")
 	}
+	for _, want := range []string{
+		"container-type:inline-size",
+		"@container platform-admin (max-width: 900px)",
+		"@container platform-admin (max-width: 720px)",
+		"grid-template-columns:minmax(0,1.45fr) minmax(0,1fr)",
+		"flex-wrap:wrap",
+		".platform-admin-form .platform-input-wrap{flex:0 0 auto;width:100%}",
+	} {
+		if !strings.Contains(style, want) {
+			t.Fatalf("platform.css is missing small-screen guard %q", want)
+		}
+	}
+	if strings.Contains(style, "minmax(380px,1fr)") {
+		t.Fatal("platform-admin-layout must not reserve a fixed 380px side column that squeezes the main card")
+	}
 }
 
 func TestCSSBracesBalanced(t *testing.T) {

@@ -1172,6 +1172,8 @@ textarea.pa-input{height:auto;min-height:76px;padding:9px 11px;resize:vertical;l
   flex-direction:column;
   gap:22px;
   box-sizing:border-box;
+  container-type:inline-size;
+  container-name:platform-admin;
 }
 .platform-metric-grid{
   display:grid;
@@ -1214,10 +1216,11 @@ textarea.pa-input{height:auto;min-height:76px;padding:9px 11px;resize:vertical;l
 
 .platform-admin-layout{
   display:grid;
-  grid-template-columns:minmax(0,1.45fr) minmax(380px,1fr);
+  grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);
   gap:22px;
   align-items:stretch;
   width:100%;
+  min-width:0;
   box-sizing:border-box;
 }
 .platform-admin-main-card{
@@ -1229,6 +1232,7 @@ textarea.pa-input{height:auto;min-height:76px;padding:9px 11px;resize:vertical;l
   display:flex;
   flex-direction:column;
   gap:18px;
+  min-width:0;
   box-sizing:border-box;
 }
 .platform-admin-head{
@@ -1273,13 +1277,16 @@ textarea.pa-input{height:auto;min-height:76px;padding:9px 11px;resize:vertical;l
 }
 .platform-admin-form{
   display:flex;
+  flex-wrap:wrap;
   gap:10px;
   align-items:center;
   max-width:640px;
   width:100%;
+  min-width:0;
 }
 .platform-input-wrap{
-  flex:1;
+  flex:1 1 180px;
+  min-width:0;
   display:flex;
   align-items:center;
   gap:10px;
@@ -1304,7 +1311,9 @@ textarea.pa-input{height:auto;min-height:76px;padding:9px 11px;resize:vertical;l
 }
 .platform-admin-form input,
 .platform-input-wrap input{
-  flex:1;
+  flex:1 1 auto;
+  width:100%;
+  min-width:0;
   border:none !important;
   background:transparent !important;
   box-shadow:none !important;
@@ -1312,12 +1321,12 @@ textarea.pa-input{height:auto;min-height:76px;padding:9px 11px;resize:vertical;l
   font-size:13.5px;
   color:var(--text);
   outline:none !important;
-  min-width:180px;
 }
 .platform-admin-form input::placeholder{
   color:var(--muted-2);
 }
 .platform-add-btn{
+  flex:0 0 auto;
   padding:9px 18px;
   font-size:13px;
   font-weight:650;
@@ -1737,6 +1746,39 @@ textarea.pa-input{height:auto;min-height:76px;padding:9px 11px;resize:vertical;l
 .platform-shared-key-actions{display:flex;gap:10px;align-items:center;flex:none}
 .platform-shared-key-form .platform-add-hint{margin:0;font-size:12.5px;line-height:1.55}
 
+.platform-admin-head-meta{min-width:0}
+.platform-admin-actions{flex-wrap:wrap}
+.platform-admin-row{min-width:0}
+.platform-side-card{min-width:0}
+
+@container platform-admin (max-width: 900px){
+  .platform-admin-layout{grid-template-columns:1fr}
+  .platform-metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container platform-admin (max-width: 720px){
+  .platform-admin-form{flex-direction:column;align-items:stretch}
+  .platform-admin-form .platform-input-wrap{flex:0 0 auto;width:100%}
+  .platform-add-btn{width:100%;justify-content:center}
+  .platform-admin-head{flex-direction:column;align-items:stretch}
+  .platform-list-toolbar{flex-direction:column;align-items:stretch}
+  .platform-search-wrap{max-width:none}
+  .platform-admin-row{flex-wrap:wrap;align-items:flex-start}
+  .platform-account-row{flex-direction:column;align-items:stretch}
+  .platform-account-reset{flex-wrap:wrap}
+  .platform-account-reset input{flex:1 1 150px;width:auto;min-width:0}
+  .platform-account-form .platform-add-btn{margin-left:0}
+}
+@container platform-admin (max-width: 560px){
+  .platform-metric-grid{grid-template-columns:1fr}
+  .platform-admin-main-card,.platform-side-card{padding:18px 16px}
+  .platform-metric-card{padding:14px 16px}
+  .platform-metric-info{flex:1 1 auto}
+  .platform-metric-info small{white-space:normal;overflow:visible;text-overflow:clip}
+  .platform-admin-row{flex-direction:column;align-items:stretch}
+  .platform-admin-actions{justify-content:flex-end}
+  .platform-side-quick-links{flex-direction:column}
+  .platform-quick-link-btn{flex:none;width:100%}
+}
 @media(max-width:1280px){
   .platform-metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
@@ -1753,6 +1795,7 @@ textarea.pa-input{height:auto;min-height:76px;padding:9px 11px;resize:vertical;l
   .platform-account-reset{flex-wrap:wrap}
   .platform-admin-head{flex-direction:column;align-items:stretch}
   .platform-admin-form{flex-direction:column;align-items:stretch}
+  .platform-admin-form .platform-input-wrap{flex:0 0 auto;width:100%}
   .platform-list-toolbar{flex-direction:column;align-items:stretch}
   .platform-search-wrap{max-width:none}
 }
