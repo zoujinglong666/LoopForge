@@ -930,6 +930,61 @@ function bindApprovalReminders(){
   window.addEventListener('focus',()=>void checkApprovalReminders());
   setInterval(()=>void checkApprovalReminders(),60000);
 }
+function decisionBuildJobsOf(run){
+  if(Array.isArray(run?.buildJobs))return run.buildJobs;
+  if(Array.isArray(run?.jobs))return run.jobs;
+  return run?.buildJob?[run.buildJob]:[];
+}
+function decisionBuildFailureLabel(kind){
+  return {dependency:lfT('构建失败：依赖问题','Build failed: dependency'),environment:lfT('构建失败：环境问题','Build failed: environment'),code:lfT('构建失败：代码问题','Build failed: code'),unknown:lfT('构建失败：待查明','Build failed: unknown')}[kind]||lfT('构建失败','Build failed');
+}
+function decisionRiskListHTML(items){
+  if(!items.length)return `<p class="decision-empty" data-i18n-data>${lfT('暂未发现明确风险点','No obvious risk found')}</p>`;
+  return `<ul class="decision-risk-list">${items.map(item=>`<li class="decision-risk-item is-${escapeHTML(item.tone||'warn')}"><span class="decision-risk-dot" aria-hidden="true"></span><div><b data-i18n-data>${escapeHTML(item.text)}</b>${item.detail?`<small data-i18n-data>${escapeHTML(item.detail)}</small>`:''}</div></li>`).join('')}</ul>`;
+}
+function decisionRiskItems(run,nr){
+  const items=[];
+  const bv=nr?.browserVerification;
+  if(bv){
+    const qa=String(bv.qaStatus||'').toLowerCase();
+    const report=bv.qaReport||{};
+    const fails=(report.checks||[]).filter(c=>String(c.status||'').toLowerCase()==='failed');
+    if(qa==='failed'||qa==='unavailable'){
+      if(fails.length)fails.slice(0,3).forEach(c=>items.push({tone:'danger',text:c.name||c.id||lfT('自动验收未通过','Automatic check failed'),detail:String(c.detail||'').slice(0,140)}));
+      else items.push({tone:'danger',text:qa==='unavailable'?lfT('未检测到可用的自动验收浏览器','No browser available for automatic acceptance'):lfT('自动验收未通过','Automatic acceptance failed')});
+    }else if(qa==='pending'||qa==='running'||!qa){
+      items.push({tone:'warn',text:lfT('自动验收尚未完成','Automatic acceptance is still running')});
+    }
+    const shots=report.screenshots||[];
+    const drift=shots.filter(s=>String(s.visual||'')==='changed');
+    if(drift.length)items.push({tone:'warn',text:lfT(`${drift.length} 张截图与基线有差异`,`${drift.length} screenshots differ from baseline`),detail:drift.slice(0,2).map(s=>`${s.label||s.name||''} ${Number(s.diffPercent||0).toFixed(2)}%`).join(' · ')});
+  }
+  const gate=nr?.gateResult;
+  (gate?.findings||[]).forEach(f=>{const t=String(f.title||'').trim();if(t)items.push({tone:'warn',text:t,detail:String(f.evidence||'').trim().slice(0,160)})});
+  if(nr?.error)items.push({tone:'danger',text:lfT('节点执行错误','Execution error'),detail:String(nr.error).slice(0,160)});
+  for(const job of decisionBuildJobsOf(run)){
+    if(job?.failureKind)items.push({tone:'danger',text:decisionBuildFailureLabel(job.failureKind),detail:String(job.error||'').slice(0,160)});
+  }
+  return items;
+}
+function decisionDiffPlaceholderHTML(run){
+  const hasRepositories=(run?.repositories||[]).length||run?.repository?.repositoryId||run?.repository?.name;
+  if(!hasRepositories)return `<p class="decision-empty" data-i18n-data>${lfT('本次运行没有关联代码仓库，无需审查代码改动。','This run has no linked repository, so there is no code change to review.')}</p>`;
+  return `<div class="decision-diff-loading" data-decision-diff-body><p class="decision-empty" data-i18n-data>${lfT('正在整理改动重点…','Summarizing the diff focus…')}</p></div>`;
+}
+function decisionFocusSectionHTML(runId,nodeId,nr,node,run,{browserPanel='',requirementDocs='',reviewLinks='',actions='',title='',question=''}={}){
+  const riskItems=decisionRiskItems(run,nr);
+  return `<section class="decision-focus" data-decision-focus data-run="${escapeHTML(runId||'')}" data-node="${escapeHTML(nodeId||'')}">
+    <div class="decision-focus-head"><span class="decision-kicker" data-i18n-data>${lfT('当前决策','Current decision')}</span><b data-i18n-data>${escapeHTML(title||lfT('需要你确认','Your decision is needed'))}</b></div>
+    ${question?`<div class="decision-focus-question">${question}</div>`:''}
+    <div class="decision-focus-grid">
+      <div class="decision-block decision-block-risk"><span class="decision-block-label" data-i18n-data>${lfT('风险点','Risks')}</span><div data-decision-risks>${decisionRiskListHTML(riskItems)}</div></div>
+      <div class="decision-block decision-block-diff"><span class="decision-block-label" data-i18n-data>${lfT('Diff 重点','Diff focus')}</span><div data-decision-diff>${decisionDiffPlaceholderHTML(run)}</div></div>
+      <div class="decision-block decision-block-preview"><span class="decision-block-label" data-i18n-data>${lfT('预览效果','Preview')}</span><div data-decision-preview>${browserPanel||`<p class="decision-empty" data-i18n-data>${lfT('本步骤没有前端预览。','This step has no frontend preview.')}</p>`}</div></div>
+    </div>
+    ${requirementDocs}${reviewLinks}${actions}
+  </section>`;
+}
 function humanDecisionPanelHTML(runId,nodeId,nr,node,nodes,run=cachedRun(runId)){
   if(run?.status==='queued')return '';
   if(run&&!run.pauseRequested&&runRecoveryKind(nr))return failedNodeRecoveryCalloutHTML(runId,node||{id:nodeId},nr,{run});
@@ -938,7 +993,12 @@ function humanDecisionPanelHTML(runId,nodeId,nr,node,nodes,run=cachedRun(runId))
   const browserPanel=browserAcceptancePanelHTML(runId,nodeId,nr,run);
   const requirementDocs=requirementDocsSnapshotHTML(run);
   const actions=!nodeDecisionBlock(run,nodeId)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${approvalActionScopeHTML(nr,node)}`:''):runReadOnlyHTML(run,nodeId);
-  return `<div class="human-decision" data-human-context-root>${approvalQuestionHTML(nr,run,node,nodeId)}${requirementDocs}${approvalReviewLinksHTML(run,node)}${browserPanel}${actions}${humanGateSectionsHTML(nr)}</div>`;
+  const title=turnsExhausted(nr)?lfT('是否重试当前节点','Retry this step?'):(nr?.gateResult?.decision==='human'?lfT('等待人工确认','Waiting for human confirmation'):lfT('需要人工判断','Review needed'));
+  const focus=decisionFocusSectionHTML(runId,nodeId,nr,node,run,{
+    browserPanel,requirementDocs,reviewLinks:approvalReviewLinksHTML(run,node),actions,title,
+    question:approvalQuestionHTML(nr,run,node,nodeId),
+  });
+  return `<div class="human-decision decision-surface" data-human-context-root>${focus}${humanGateSectionsHTML(nr)}</div>`;
 }
 function failedNodeId(run){
   const nodes=run?.workflowSnapshot?.nodes||[];
@@ -1180,7 +1240,12 @@ function approvalCalloutHTML(node,nr,nodes,run=state.activeRun){
   const title=turnsExhausted(nr)?'对话轮次已用尽':(gate?.decision==='human'?'等待人工确认':'需要人工判断');
   const actions=!nodeDecisionBlock(run,node?.id)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${approvalActionScopeHTML(nr,node)}`:''):runReadOnlyHTML(run,node?.id);
   const approvalKey=JSON.stringify([node?.id,nr?.attempt||0,nr?.reworkCount||0,gate?.decision||'']);
-  return `<div class="approval-callout human" data-human-context-root data-run-approval="${escapeHTML(approvalKey)}"><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">待确认</span><b class="callout-title">${title}</b><span class="callout-node-name">${lfT('步骤：','Step: ')}<b data-i18n-data>${nodeTitle}</b></span></div></div>${approvalQuestionHTML(nr,run,node,node?.id)}${requirementDocsSnapshotHTML(run)}${approvalReviewLinksHTML(run,node)}${browserAcceptancePanelHTML(run?.id||'',node?.id||'',nr,run)}${actions}${humanGateSectionsHTML(nr)}</div>`;
+  const browserPanel=browserAcceptancePanelHTML(run?.id||'',node?.id||'',nr,run);
+  const focus=decisionFocusSectionHTML(run?.id||'',node?.id||'',nr,node,run,{
+    browserPanel,requirementDocs:requirementDocsSnapshotHTML(run),reviewLinks:approvalReviewLinksHTML(run,node),actions,title,
+    question:approvalQuestionHTML(nr,run,node,node?.id),
+  });
+  return `<div class="approval-callout human decision-callout" data-human-context-root data-run-approval="${escapeHTML(approvalKey)}"><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">待确认</span><b class="callout-title">${title}</b><span class="callout-node-name">${lfT('步骤：','Step: ')}<b data-i18n-data>${nodeTitle}</b></span></div></div>${focus}${humanGateSectionsHTML(nr)}</div>`;
 }
 async function retryWaitingNode(runId,nodeId,fromEl){
   if(queuedRunActionBlocked(runId))return;
@@ -1328,9 +1393,94 @@ async function confirmBrowserAcceptance(runId,nodeId,fromEl){
   }catch(e){toast(e.message,'err')}
   finally{if(fromEl)fromEl.disabled=false}
 }
+function decisionRunForFocus(runId){
+  const id=String(runId||'');
+  if(typeof cachedRun==='function'){const cached=cachedRun(id);if(cached)return cached}
+  const candidates=[state.activeRun,state.issueDetailData?.run,(state.data?.runs||[]).find(r=>r.id===id),...(state.approvalItems||[])].filter(r=>r?.id===id);
+  return candidates[0]||null;
+}
+function decisionDiffSummaryHTML(files,runId,run){
+  const list=Array.isArray(files)?files:[];
+  if(!list.length)return `<p class="decision-empty" data-i18n-data>${lfT('没有检测到代码改动。','No code changes detected.')}</p><button type="button" class="button ghost small" data-decision-open-diff="${escapeHTML(runId)}">${escapeHTML(lfT('查看 Diff','Open diff'))}</button>`;
+  const ordered=['risk','config','code','test','docs','other'];
+  const labels={risk:'高风险',config:'配置与依赖',code:'业务代码',test:'测试',docs:'文档',other:'其他'};
+  const groups={};
+  for(const file of list){const meta=diffFocusMeta(file.path||file.oldPath||'');(groups[meta.id]=groups[meta.id]||[]).push(file)}
+  const focusFiles=list.slice().sort((a,b)=>{
+    const ma=diffFocusMeta(a.path||a.oldPath||''),mb=diffFocusMeta(b.path||b.oldPath||'');
+    return (mb.risk-ma.risk)||((Number(b.added||0)+Number(b.deleted||0))-(Number(a.added||0)+Number(a.deleted||0)));
+  }).slice(0,3);
+  const chips=ordered.filter(id=>groups[id]).map(id=>`<span class="decision-diff-chip${id==='risk'?' is-risk':''}">${labels[id]} ${groups[id].length}</span>`).join('');
+  const top=focusFiles.map(file=>{
+    const meta=diffFocusMeta(file.path||file.oldPath||'');
+    return `<li><span class="decision-file-cat is-${escapeHTML(meta.id)}">${escapeHTML(meta.label)}</span><code title="${escapeHTML(file.path||file.oldPath||'')}">${escapeHTML(file.path||file.oldPath||'')}</code><small>+${Number(file.added||0)} -${Number(file.deleted||0)}</small></li>`;
+  }).join('');
+  return `<div class="decision-diff-summary"><div class="decision-diff-chips">${chips}</div><ul class="decision-diff-files">${top}</ul><button type="button" class="button ghost small" data-decision-open-diff="${escapeHTML(runId)}">${escapeHTML(lfT('查看完整 Diff 并按风险筛选','Open full diff with risk filters'))}</button></div>`;
+}
+async function hydrateDecisionFocus(root){
+  if(!root||typeof root.querySelectorAll!=='function')return;
+  const panels=[...root.querySelectorAll('[data-decision-focus]')];
+  await Promise.all(panels.map(async panel=>{
+    const runId=panel.dataset.run,nodeId=panel.dataset.node;
+    if(!runId)return;
+    const run=decisionRunForFocus(runId)||{};
+    let nr=run?.nodes?.[nodeId]||{};
+    const tasks=[];
+    let comments=null,jobs=null,sections=null,diffError=false,qaData=null;
+    if(typeof loadReviewComments==='function')tasks.push(loadReviewComments(runId).then(c=>{comments=Array.isArray(c)?c:[]}).catch(()=>{}));
+    if((nr?.browserVerification)||run?.workflowSnapshot?.preview?.enabled)tasks.push(loadBrowserQA(runId,nodeId).then(d=>{qaData=d}).catch(()=>{}));
+    tasks.push(api(`/api/runs/${encodeURIComponent(runId)}/build-jobs`,{silent:true}).then(d=>{jobs=Array.isArray(d?.jobs)?d.jobs:[]}).catch(()=>{}));
+    const hasRepositories=(run?.repositories||[]).length||run?.repository?.repositoryId||run?.repository?.name;
+    if(hasRepositories)tasks.push(api(`/api/runs/${encodeURIComponent(runId)}/workspace/diff?base=recorded`,{silent:true}).then(s=>{if(Array.isArray(s))sections=s}).catch(()=>{diffError=true}));
+    await Promise.all(tasks);
+    if(!panel.isConnected)return;
+    if(qaData){
+      const baseBV=nr?.browserVerification||{};
+      const report=qaData.report||baseBV.qaReport;
+      nr={...nr,browserVerification:{...baseBV,...(qaData.browserVerification||{}),qaStatus:report?.status||qaData.browserVerification?.qaStatus||baseBV.qaStatus,qaReport:report||baseBV.qaReport}};
+    }
+    const items=decisionRiskItems({...run,buildJobs:jobs||[]},nr);
+    if(Array.isArray(comments)){
+      const pending=comments.filter(c=>c.status==='reworking'&&(!c.reviewNodeId||c.reviewNodeId===nodeId));
+      if(pending.length)items.unshift({tone:'danger',text:lfT(`${pending.length} 条代码评审项待逐条确认解决`,`${pending.length} review comments to resolve one by one`),detail:pending.slice(0,2).map(c=>`${c.file||''} ${String(c.text||'').slice(0,40)}`).join(' · ')});
+      const drafts=comments.filter(c=>c.draft).length;
+      if(drafts)items.unshift({tone:'warn',text:lfT(`${drafts} 条新评论尚未提交打回`,`${drafts} new comments not yet submitted`)});
+    }
+    const riskBox=panel.querySelector('[data-decision-risks]');
+    if(riskBox)riskBox.innerHTML=decisionRiskListHTML(items);
+    if(Array.isArray(sections)){
+      const files=[];
+      if(typeof parseUnifiedDiffFiles==='function')for(const section of sections)files.push(...(parseUnifiedDiffFiles(section.diff||'')||[]));
+      const diffBox=panel.querySelector('[data-decision-diff]');
+      if(diffBox){
+        diffBox.innerHTML=decisionDiffSummaryHTML(files,runId,run);
+        diffBox.querySelectorAll('[data-decision-open-diff]').forEach(btn=>btn.onclick=()=>{if(typeof previewReviewDiff==='function')previewReviewDiff(btn.dataset.decisionOpenDiff,btn)});
+      }
+    }else if(diffError||hasRepositories){
+      const diffBox=panel.querySelector('[data-decision-diff]');
+      if(diffBox){
+        diffBox.innerHTML=`<p class="decision-empty" data-i18n-data>${lfT('当前工作区改动暂不可读取（可能已回收），仍可打开 Diff 查看已记录内容。','The workspace diff is unavailable right now (the workspace may be recycled). Open the diff to review recorded changes.')}</p><button type="button" class="button ghost small" data-decision-open-diff="${escapeHTML(runId)}">${escapeHTML(lfT('查看完整 Diff','Open full diff'))}</button>`;
+        diffBox.querySelectorAll('[data-decision-open-diff]').forEach(btn=>btn.onclick=()=>{if(typeof previewReviewDiff==='function')previewReviewDiff(btn.dataset.decisionOpenDiff,btn)});
+      }
+    }
+    const previewBox=panel.querySelector('[data-decision-preview]');
+    if(previewBox&&Array.isArray(jobs)&&jobs.length){
+      previewBox.querySelectorAll('[data-decision-build-state]').forEach(el=>el.remove());
+      const job=jobs.find(j=>String(j?.status||'')==='running')||jobs[0];
+      const buildRow=document.createElement('div');
+      buildRow.className='decision-build-state is-'+String(job.status||'').toLowerCase();
+      buildRow.dataset.decisionBuildState='1';
+      const label=job.status==='running'?(job.activity||job.stage||lfT('构建中','Building')):job.status==='succeeded'?lfT('构建完成','Build finished'):job.status==='lost'?lfT('构建进程丢失，等待重跑','Build process lost; waiting for restart'):lfT('构建失败','Build failed');
+      const kind=job.failureKind?decisionBuildFailureLabel(job.failureKind):'';
+      buildRow.innerHTML=`<div class="decision-build-head"><span data-i18n-data>${escapeHTML(lfT('自动构建','Automatic build'))}</span><b data-i18n-data>${escapeHTML(label)}</b>${kind?`<em data-i18n-data>${escapeHTML(kind)}</em>`:''}</div>${job.error?`<small data-i18n-data>${escapeHTML(String(job.error).slice(0,220))}</small>`:''}${job.outputTail?`<details><summary data-i18n-data>${escapeHTML(lfT('查看构建日志尾部','Show build log tail'))}</summary><pre>${escapeHTML(job.outputTail)}</pre></details>`:''}`;
+      previewBox.insertBefore(buildRow,previewBox.firstChild);
+    }
+  }));
+}
 function bindWaitingActions(root){
   if(!root)return;
   bindReviewArtifactActions(root);
+  hydrateDecisionFocus(root);
   root.querySelectorAll('[data-browser-open]').forEach(b=>b.onclick=()=>openBrowserAcceptance(b.dataset.browserOpen,b.dataset.node,b));
   root.querySelectorAll('[data-browser-confirm]').forEach(b=>b.onclick=()=>confirmBrowserAcceptance(b.dataset.browserConfirm,b.dataset.node,b));
   root.querySelectorAll('[data-browser-qa-replay]').forEach(b=>b.onclick=()=>openBrowserQAReplay(b.dataset.browserQaReplay,b.dataset.node));

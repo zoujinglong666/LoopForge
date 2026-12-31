@@ -89,6 +89,9 @@ func (r *runEnvironment) Driver() string {
 func (r *runEnvironment) Exec(ctx context.Context, command runtime.CommandSpec, sink runtime.EventSink) (string, error) {
 	return r.sandbox.Exec(ctx, command, sink)
 }
+func (r *runEnvironment) StartDetached(ctx context.Context, command runtime.CommandSpec, dir string) (runtime.DetachedStart, error) {
+	return runtime.StartDetached(ctx, r.sandbox, command, dir)
+}
 func (r *runEnvironment) Recreate(ctx context.Context) error {
 	if rec, ok := r.sandbox.(interface{ Recreate(context.Context) error }); ok {
 		return rec.Recreate(ctx)

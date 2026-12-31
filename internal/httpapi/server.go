@@ -725,6 +725,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.GET("/api/runs/:id/browser-acceptance/qa/screenshots/:key", api.runs.browserAcceptanceQAScreenshot)
 	g.POST("/api/runs/:id/reject", api.runs.run)
 	g.GET("/api/runs/:id/review-comments", api.runs.listReviewComments)
+	g.GET("/api/runs/:id/build-jobs", api.runs.buildJobs)
 	g.PATCH("/api/runs/:id/review-comments/:commentId", api.runs.updateReviewCommentStatus)
 	g.GET("/api/runs/:id/mrs", api.runs.runMRs)
 	g.POST("/api/runs/:id/mrs/merge", api.runs.mergeRunMRs)

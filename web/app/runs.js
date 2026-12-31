@@ -3448,7 +3448,7 @@ function renderRunDetail(r){
   if(graph)renderRunTopology(graph,r,wf,graphNodes);
   host.querySelector('[data-run-back]')?.addEventListener('click',()=>showRunList());
   bindRunDetailTabs(r,host);
-  bindReviewArtifactActions(host,r);
+  bindReviewArtifactActions(host,r);if(typeof hydrateDecisionFocus==='function')hydrateDecisionFocus(host);
   const artifactList=host.querySelector('[data-run-artifact-list]');
   if(artifactList)renderNodeArtifactList(artifactList,r,selected?.id);
   for(const [attr,key] of [['data-tel-detail','runTelemetryDetails'],['data-log-detail','runLogDetails']]){
@@ -4279,6 +4279,15 @@ function diffLineCommentsHTML(comments,file,side,lineNo){
     return `<div class="artifact-diff-comment is-${escapeHTML(status)}${c.draft?' is-draft':''}" data-diff-comment-id="${escapeHTML(String(c.id))}"><div class="artifact-diff-comment-head"><span>${escapeHTML(c.file||file)} · ${c.side==='old'?'原':'新'}${range}<em class="artifact-diff-comment-status is-${escapeHTML(status)}">${escapeHTML(label)}</em></span><span class="artifact-diff-comment-actions-inline">${actions}</span></div>${quote?`<pre class="artifact-diff-comment-quote">${escapeHTML(quote.split('\n').slice(0,6).join('\n'))}${quote.split('\n').length>6?'\n…':''}</pre>`:''}<p>${escapeHTML(c.text||'')}</p></div>`;
   }).join('');
 }
+function diffFocusMeta(filePath){
+  const path=String(filePath||'').toLowerCase();
+  if(/(^|\/)(auth|login|session|security|permission|acl|token|secret|crypto|password)/.test(path))return {id:'risk',label:'高风险',risk:3};
+  if(/(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|go\.mod|go\.sum|requirements|pyproject|Dockerfile|docker-compose|\.env|\.github\/|\.gitlab-ci|tsconfig|vite\.config|webpack|next\.config|\.ya?ml$|\.toml$|\.ini$)/.test(path))return {id:'config',label:'配置与依赖',risk:2};
+  if(/(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[a-z0-9]+$/.test(path))return {id:'test',label:'测试',risk:1};
+  if(/\.(md|mdx|txt|rst)$/.test(path))return {id:'docs',label:'文档',risk:0};
+  if(/\.(js|jsx|ts|tsx|vue|svelte|css|scss|less|html|htm|go|py|java|kt|rb|php|rs|cs|c|cc|cpp|h|hpp)$/.test(path))return {id:'code',label:'业务代码',risk:2};
+  return {id:'other',label:'其他',risk:0};
+}
 function renderUnifiedDiffFilesHTML(files,domIds,review){
   const comments=review?.comments||[];
   return (files||[]).map(file=>{
@@ -4297,7 +4306,7 @@ function renderUnifiedDiffFilesHTML(files,domIds,review){
     const key=displayPath;
     const domId=domIds?.get(key)||'';
     const renamed=file.renameFrom&&file.path&&file.renameFrom!==file.path;
-    return `<article class="artifact-diff-file"${domId?` id="${escapeHTML(domId)}"`:''} data-diff-file="${escapeHTML(displayPath)}">
+    return `<article class="artifact-diff-file"${domId?` id="${escapeHTML(domId)}"`:''} data-diff-file="${escapeHTML(displayPath)}" data-diff-focus-cat="${escapeHTML(diffFocusMeta(displayPath).id)}">
       <header class="artifact-diff-file-head">
         <span class="artifact-diff-status is-${escapeHTML(status.toLowerCase())}">${escapeHTML(patchStatusLabel(status))}</span>
         <b title="${escapeHTML(renamed?`${file.renameFrom} → ${file.path}`:displayPath)}">${escapeHTML(displayPath)}</b>
@@ -4308,6 +4317,25 @@ function renderUnifiedDiffFilesHTML(files,domIds,review){
       ${lines?`<div class="artifact-diff-code" role="region" aria-label="${escapeHTML(displayPath)} 代码差异">${lines}</div>`:'<p class="artifact-diff-note">无文本差异（可能是二进制文件或仅元数据变化）</p>'}
     </article>`;
   }).join('');
+}
+
+function diffFocusBarHTML(files){
+  const order=['risk','config','code','test','docs','other'];
+  const labels={risk:'高风险',config:'配置与依赖',code:'业务代码',test:'测试',docs:'文档',other:'其他'};
+  const counts={};
+  for(const file of files||[]){
+    const meta=diffFocusMeta(file.path||file.oldPath||'');
+    counts[meta.id]=(counts[meta.id]||0)+1;
+  }
+  const riskCount=counts.risk||0;
+  const groups=order.filter(id=>counts[id]);
+  if(!(files||[]).length)return '';
+  return `<div class="artifact-diff-focus" data-diff-focus-bar>
+    <span class="artifact-diff-focus-label">聚焦</span>
+    <button type="button" class="artifact-diff-focus-btn is-active" data-diff-focus="all">全部 ${files.length}</button>
+    ${groups.map(id=>`<button type="button" class="artifact-diff-focus-btn${id==='risk'?' is-risk':''}" data-diff-focus="${id}">${labels[id]} ${counts[id]}</button>`).join('')}
+    <span class="artifact-diff-focus-note">${riskCount?`先看 ${riskCount} 个高风险文件`:'按文件类型聚焦查看'}</span>
+  </div>`;
 }
 function bindArtifactDiffPanel(root,review,mode){
   if(!root)return;
@@ -4421,6 +4449,16 @@ function bindArtifactDiffPanel(root,review,mode){
       if(!event.target.closest?.('.artifact-diff-selection-comment-btn'))clearSelectionButton();
     });
   }
+  root.querySelectorAll('[data-diff-focus]').forEach(button=>{
+    button.onclick=()=>{
+      const category=button.dataset.diffFocus||'all';
+      root.querySelectorAll('[data-diff-focus]').forEach(item=>item.classList.toggle('is-active',item===button));
+      const panel=root.querySelector('.artifact-diff-panel')||root;
+      panel.querySelectorAll('[data-diff-focus-cat]').forEach(el=>{
+        el.hidden=category!=='all'&&el.dataset.diffFocusCat!==category;
+      });
+    };
+  });
   root.querySelectorAll('[data-diff-delete-comment]').forEach(button=>{
     button.onclick=()=>{
       if(!review)return;
@@ -4576,19 +4614,25 @@ function renderArtifactDiffPanelHTML(content,sections,error,options={}){
   }
   const totalAdded=summaryFiles.reduce((sum,file)=>sum+Number(file.added||0),0);
   const totalDeleted=summaryFiles.reduce((sum,file)=>sum+Number(file.deleted||0),0);
+  const focusSorted=summaryFiles.slice().sort((a,b)=>{
+    const ma=diffFocusMeta(a.path||a.oldPath||''),mb=diffFocusMeta(b.path||b.oldPath||'');
+    return (mb.risk-ma.risk)||((Number(b.added||0)+Number(b.deleted||0))-(Number(a.added||0)+Number(a.deleted||0)));
+  });
   const inventoryHTML=summaryFiles.length?`<div class="artifact-diff-inventory">
     <div class="artifact-diff-inventory-head">
       <strong>本次代码改动 ${summaryFiles.length} 个文件</strong>
       <span class="artifact-diff-stat is-add">+${totalAdded}</span>
       <span class="artifact-diff-stat is-del">-${totalDeleted}</span>
     </div>
-    <ul>${summaryFiles.map(file=>{
+    ${diffFocusBarHTML(summaryFiles)}
+    <ul>${focusSorted.map(file=>{
       const status=String(file.status||'M').replace(/[0-9]+$/,'').toUpperCase()||'M';
       const label=file.renameFrom&&file.path?`${file.renameFrom} → ${file.path}`:(file.path||file.oldPath||'');
       const domId=domIds.get(file.path||file.oldPath||'');
+      const focus=diffFocusMeta(file.path||file.oldPath||'');
       const counts=`<span class="artifact-diff-counts">${file.binary?'二进制':`<span class="artifact-diff-stat is-add">+${Number(file.added||0)}</span><span class="artifact-diff-stat is-del">-${Number(file.deleted||0)}</span>`}</span>`;
-      const body=`<span class="artifact-diff-status is-${escapeHTML(status.toLowerCase())}">${escapeHTML(patchStatusLabel(status))}</span><code title="${escapeHTML(label)}">${escapeHTML(label)}</code>${counts}`;
-      return domId?`<li><button type="button" class="artifact-diff-jump" data-diff-jump="${escapeHTML(domId)}" title="跳到该文件差异">${body}</button></li>`:`<li>${body}</li>`;
+      const body=`<span class="artifact-diff-status is-${escapeHTML(status.toLowerCase())}">${escapeHTML(patchStatusLabel(status))}</span><code title="${escapeHTML(label)}">${escapeHTML(label)}</code>${focus.id==='risk'?`<span class="artifact-diff-risk-tag">高风险</span>`:''}${counts}`;
+      return domId?`<li data-diff-focus-cat="${focus.id}"><button type="button" class="artifact-diff-jump" data-diff-jump="${escapeHTML(domId)}" title="跳到该文件差异">${body}</button></li>`:`<li data-diff-focus-cat="${focus.id}">${body}</li>`;
     }).join('')}</ul>
   </div>`:'';
   const problemText={

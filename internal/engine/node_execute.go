@@ -969,6 +969,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	deterministicPreviewOutput := ""
 	deterministicPreviewDone := false
 	previewFallbackNote := ""
+	var reusedGateResult *domain.GateResult
 	var deterministicPreviewBaseline runtime.ArtifactOutputBaseline
 	if domain.IsPreviewBuildNode(node.ID) && runnerID == "" && repositoryFallback == "" && reported == nil && !current.ExecutionContext.IsEvolutionReplay() && ctx.Err() == nil {
 		if contract := current.WorkflowSnapshot.Preview; contract != nil && contract.Static() {
@@ -987,6 +988,9 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				deterministicPreviewDone = true
 			} else {
 				previewFallbackNote = note
+			}
+			if ctx.Err() != nil {
+				return
 			}
 		}
 	}
@@ -1146,7 +1150,30 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 					resumeSessionID = strings.TrimSpace(nr.SessionID)
 				}
 			}
-			invocationID := fmt.Sprintf("%s-%d-%d", nodeControlKey(current, node.ID), attempt, invocationSeq)
+			invocationID := aiCheckpointKey(current, node.ID, attempt, invocationSeq)
+			gatePath := gateResultPath(nodeControlKey(current, node.ID), attempt)
+			if inv, ok := e.repo.NodeInvocation(runID, invocationID); ok && (inv.Output != "" || inv.GateResult != nil) {
+				if strings.TrimSpace(inv.SessionID) != "" {
+					e.updateRun(runID, func(r *domain.Run) {
+						if nr := r.Nodes[node.ID]; nr != nil {
+							nr.SessionID = inv.SessionID
+							nr.ResumeSessionID = ""
+						}
+					})
+				}
+				if requiresSubmit && inv.GateResult != nil {
+					reusedGateResult = inv.GateResult
+					if reported == nil {
+						_ = restoreCheckpointGateResult(sb.Workspace(), gatePath, inv.GateResult)
+					}
+				}
+				e.observe(runID, node.ID, domain.TelemetryEvent{
+					Category: "orchestration", Name: "agent.invocation.reused", Phase: "finish",
+					Message: "复用已完成的 AI 调用结果，跳过重复模型执行",
+					Attributes: map[string]any{"invocationId": invocationID},
+				})
+				return inv.Output, nil
+			}
 			rendered := applyPromptPlaceholders(e.repo, wf, effectiveNode, &agent, current)
 			hadCatalog := strings.Contains(rendered, "{{artifacts}}")
 			prompt := strings.ReplaceAll(rendered, "{{artifacts}}", artifactContext)
@@ -1243,6 +1270,27 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			if cb := sb.credentialSnapshot().CodeBuddy; ex.Kind == "codebuddy" && cb.Sponsored {
 				ex = e.sponsoredExecutor(runID, ex, cb.SponsoredModels, sink)
 			}
+			saveCheckpoint := func(result string) {
+				if ctx.Err() != nil {
+					return
+				}
+				sessionID := ""
+				if live, ok := e.repo.RunProgress(runID); ok {
+					if nr := live.Nodes[node.ID]; nr != nil {
+						sessionID = strings.TrimSpace(nr.SessionID)
+					}
+				}
+				var gate *domain.GateResult
+				if requiresSubmit {
+					if parsed, parseErr := readGateResultFrom(outputs, gatePath); parseErr == nil && parsed != nil {
+						gate = parsed
+					}
+				}
+				if strings.TrimSpace(result) == "" && gate == nil && sessionID == "" {
+					return
+				}
+				saveNodeInvocation(e, runID, node.ID, attempt, invocationSeq, invocationID, result, sessionID, gate)
+			}
 			if execMachine := e.defaultExecutionRunner(current); execMachine != "" {
 				// 执行机器 mode (bind-cli): the responsible user selected a default
 				// execution machine, so the compiled task book, asset bundle, and
@@ -1251,9 +1299,17 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				// user's platform API key. Gates follow on the same machine and
 				// workspace. An empty selection keeps the cloud mode below.
 				workspace := runnerWorkspaceRel(current, node.ID)
+				releaseSlot, slotErr := e.acquireExecutionSlot(ctx, execKindAI, runID, node.ID, attempt, invocationSeq)
+				if slotErr != nil {
+					return "", slotErr
+				}
 				result, dispatchErr := e.dispatchRunnerTask(ctx, execMachine, current, executionGeneration, effectiveNode, sb, workspace, ex, agent, assets, prompt, invocationID, options, sink)
+				releaseSlot()
 				if ex.Kind == "codebuddy" && ctx.Err() == nil {
 					dispatchErr = runtime.ExplainCodeBuddyCredentialRejection(sb.credentialSnapshot().CodeBuddy, result, dispatchErr)
+				}
+				if dispatchErr == nil {
+					saveCheckpoint(result)
 				}
 				if dispatchErr == nil {
 					gateExec = func(command string, target executionTarget, gateSink runtime.EventSink) (string, error) {
@@ -1278,9 +1334,17 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			if bindErr != nil {
 				return "", bindErr
 			}
+			releaseSlot, slotErr := e.acquireExecutionSlot(ctx, execKindAI, runID, node.ID, attempt, invocationSeq)
+			if slotErr != nil {
+				return "", slotErr
+			}
 			result, runErr := e.runner.Run(ctx, sb, invocationID, ex, agent, boundAssets, prompt, options, sink)
+			releaseSlot()
 			if ex.Kind == "codebuddy" && ctx.Err() == nil {
 				runErr = runtime.ExplainCodeBuddyCredentialRejection(sb.credentialSnapshot().CodeBuddy, result, runErr)
+			}
+			if runErr == nil {
+				saveCheckpoint(result)
 			}
 			return result, runErr
 		}
@@ -1307,6 +1371,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	}
 	for iteration := 1; iteration <= maxIterations; iteration++ {
 		lastIteration = iteration
+		reusedGateResult = nil
 		if requiresSubmit {
 			e.updateRun(runID, func(r *domain.Run) {
 				if nr := r.Nodes[node.ID]; nr != nil {
@@ -1323,6 +1388,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		}
 		output, err = runOnce(loopFeedback)
 		if e.dropLostCLISession(lang, runID, node.ID, output, err) {
+			reusedGateResult = nil
 			output, err = runOnce("")
 		}
 		if errors.Is(err, preview.ErrNoFrontendRepositories) {
@@ -1335,7 +1401,11 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		}
 		var submitted *domain.GateResult
 		if err == nil && requiresSubmit {
-			submitted, err = readGateResultFrom(outputs, submitPath)
+			if reusedGateResult != nil {
+				submitted = reusedGateResult
+			} else {
+				submitted, err = readGateResultFrom(outputs, submitPath)
+			}
 			if err != nil || submitted == nil {
 				firstProblem := lang.Text("未调用 submit_gate_result", "The agent did not call submit_gate_result")
 				if err != nil {
@@ -1355,14 +1425,20 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				} else {
 					e.observe(runID, node.ID, domain.TelemetryEvent{Category: "verification", Name: "gate.submit.missing", Phase: "progress", Level: "warn", Message: firstProblem + lang.Text("，恢复同一 CLI session 要求重新提交", ". Resuming the same CLI session to request a submission."), Attributes: map[string]any{"iteration": iteration, "sessionId": sessionID}})
 					prevOutput := output
+					reusedGateResult = nil
 					output, err = runOnce(gateMissingRetryMarker)
 					if e.dropLostCLISession(lang, runID, node.ID, output, err) {
+						reusedGateResult = nil
 						output, err = runOnce("")
 					} else if err == nil && domain.HasKnowledgeCitationMarkers(prevOutput) && !domain.HasKnowledgeCitationMarkers(output) {
 						output = prevOutput
 					}
 					if err == nil {
-						submitted, err = readGateResultFrom(outputs, submitPath)
+						if reusedGateResult != nil {
+							submitted = reusedGateResult
+						} else {
+							submitted, err = readGateResultFrom(outputs, submitPath)
+						}
 						if err != nil {
 							err = domain.WithRunRecovery(err, domain.RunRecoveryMissingResult)
 						}
