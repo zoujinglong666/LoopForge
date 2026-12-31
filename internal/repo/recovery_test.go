@@ -80,6 +80,34 @@ func TestNodeInvocationCheckpointRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLightweightIssueAndRunVisibilityQueries(t *testing.T) {
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if err := s.PutIssue(domain.Issue{ID: "iss-vis", ProjectID: "proj-vis", Title: "visibility"}); err != nil {
+		t.Fatal(err)
+	}
+	projects := s.IssueProjects()
+	if projects["iss-vis"] != "proj-vis" {
+		t.Fatalf("issue projects = %+v", projects)
+	}
+	run := domain.Run{
+		ID: "run-vis", Status: "succeeded",
+		ExecutionContext: domain.TelemetryContext{ProjectID: "proj-vis", ResponsibleUserID: 42},
+		Nodes:            map[string]*domain.NodeRun{},
+	}
+	if err := s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	contexts := s.RunExecutionContexts()
+	ctx, ok := contexts["run-vis"]
+	if !ok || ctx.ProjectID != "proj-vis" || ctx.ResponsibleUserID != 42 {
+		t.Fatalf("run contexts = %+v", contexts)
+	}
+}
+
 func TestBuildJobPersistsAcrossUpdates(t *testing.T) {
 	s, err := OpenTest()
 	if err != nil {

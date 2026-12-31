@@ -974,6 +974,25 @@ func (r *RunsRepo) RunProjectIDs(ids []string) (map[string]string, error) {
 	return out, nil
 }
 
+// RunExecutionContexts loads only the small execution-context JSON column for
+// list endpoints that need project/owner visibility without hydrating nodes,
+// artifacts or timing events.
+func (r *RunsRepo) RunExecutionContexts() map[string]domain.TelemetryContext {
+	var rows []runRow
+	if err := r.DB.Select("id", "execution_context").Find(&rows).Error; err != nil {
+		return map[string]domain.TelemetryContext{}
+	}
+	out := make(map[string]domain.TelemetryContext, len(rows))
+	for _, row := range rows {
+		var ctx domain.TelemetryContext
+		if json.Unmarshal(row.ExecutionContext, &ctx) != nil {
+			continue
+		}
+		out[row.ID] = ctx
+	}
+	return out
+}
+
 // RunExists performs a primary-key lookup without loading nodes or snapshots.
 func (r *RunsRepo) RunExists(id string) bool {
 	var row runRow

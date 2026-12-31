@@ -24,11 +24,8 @@ func (h *tasksHandlers) tasks(c *gin.Context) {
 	tasks := h.repo.Tasks()
 	if allowedProjects, restricted := h.visibleProjectIDSet(c.Request); restricted {
 		user, authenticated := h.requestUser(c.Request, true)
-		issueProjects := map[string]string{}
-		for _, issue := range h.repo.Issues() {
-			issueProjects[issue.ID] = issue.ProjectID
-		}
-		var runHeaders map[string]domain.Run
+		issueProjects := h.repo.IssueProjects()
+		var runContexts map[string]domain.TelemetryContext
 		visible := make([]domain.Task, 0, len(tasks))
 		for _, task := range tasks {
 			projectID := issueProjects[task.IssueID]
@@ -37,23 +34,18 @@ func (h *tasksHandlers) tasks(c *gin.Context) {
 					continue
 				}
 			} else if task.RunID != "" {
-				if runHeaders == nil {
-					runHeaders = map[string]domain.Run{}
-					if runs, err := h.repo.RunSummariesFor(domain.AnalyticsFilter{}, ""); err == nil {
-						for _, run := range runs {
-							runHeaders[run.ID] = run
-						}
-					}
+				if runContexts == nil {
+					runContexts = h.repo.RunExecutionContexts()
 				}
-				run, ok := runHeaders[task.RunID]
-				if !ok || run.ID == "" {
+				execCtx, ok := runContexts[task.RunID]
+				if !ok {
 					continue
 				}
-				if rp := domain.RunProjectID(run, ""); rp != "" {
+				if rp := strings.TrimSpace(execCtx.ProjectID); rp != "" {
 					if !allowedProjects[rp] {
 						continue
 					}
-				} else if !authenticated || user.ID <= 0 || run.ExecutionContext.ResponsibleUserID != user.ID {
+				} else if !authenticated || user.ID <= 0 || execCtx.ResponsibleUserID != user.ID {
 					continue
 				}
 			} else {

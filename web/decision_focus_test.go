@@ -5,6 +5,42 @@ import (
 	"testing"
 )
 
+func TestHydrationCacheDedupesAndInvalidates(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	script := `
+const assert = require('node:assert/strict');
+const code = require('node:fs').readFileSync('` + appBundlePath(t) + `', 'utf8');
+eval(code.slice(code.indexOf('const lfHydrationCache='), code.indexOf('async function loadBrowserQA(')));
+(async () => {
+  let calls = 0;
+  const loader = async () => { calls++; return { value: calls }; };
+  const [a, b] = await Promise.all([
+    cachedHydration('comments:run-a', 10000, loader),
+    cachedHydration('comments:run-a', 10000, loader),
+  ]);
+  assert.equal(calls, 1, 'concurrent hydration calls share one request');
+  assert.deepEqual(a, b);
+  await cachedHydration('comments:run-a', 10000, loader);
+  assert.equal(calls, 1, 'cache hit avoids a second request');
+  invalidateHydration('run-a');
+  await cachedHydration('comments:run-a', 10000, loader);
+  assert.equal(calls, 2, 'invalidation forces a refresh');
+  await cachedHydration('comments:run-b', 10000, loader);
+  assert.equal(calls, 3);
+  invalidateHydration('run-a');
+  await cachedHydration('comments:run-b', 10000, loader);
+  assert.equal(calls, 3, 'other runs stay cached');
+})().catch(error => { console.error(error); process.exit(1); });
+`
+	out, err := exec.Command(node, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("hydration cache failed: %v\n%s", err, out)
+	}
+}
+
 func TestDecisionFocusGroupsRisksDiffAndPreview(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

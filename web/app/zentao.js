@@ -757,7 +757,7 @@
       return !['succeeded', 'failed', 'cancelled'].includes(phase)
     })
     if (!active) return
-    ZT.resultPollTimer = setInterval(() => { void pollResultProgress() }, 4000)
+    ZT.resultPollTimer = setInterval(() => { if (!document.hidden) void pollResultProgress() }, 4000)
   }
 
   function resultPhase(item) {

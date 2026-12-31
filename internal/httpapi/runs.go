@@ -140,10 +140,7 @@ func (h *runsHandlers) runs(c *gin.Context) {
 		allowedProjects, restricted := h.visibleProjectIDSet(r)
 		var issueProjects map[string]string
 		if restricted {
-			issueProjects = map[string]string{}
-			for _, issue := range h.repo.Issues() {
-				issueProjects[issue.ID] = issue.ProjectID
-			}
+			issueProjects = h.repo.IssueProjects()
 		}
 		visible := runs[:0]
 		for _, run := range runs {

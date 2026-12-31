@@ -120,6 +120,28 @@ function browserAcceptancePanelHTML(runId,nodeId,nr,run){
   const qaBox=qaKnown?`<div class="browser-qa-panel" data-browser-qa-run="${escapeHTML(runId)}" data-browser-qa-node="${escapeHTML(nodeId)}" hidden></div>`:'';
   return `<div class="browser-acceptance ${confirmed?'is-confirmed':qaStatus==='failed'?'is-failed':opened?'is-opened':'is-pending'}" data-browser-acceptance><div class="browser-acceptance-head"><span class="browser-acceptance-badge">${escapeHTML(badge)}</span>${evidence?`<span class="browser-acceptance-evidence" data-i18n-data>${escapeHTML(lfT('检测到前端工程：','Frontend detected: '))}${escapeHTML(browserEvidenceLabel(evidence))}</span>`:''}</div><p class="browser-acceptance-text" data-i18n-data>${escapeHTML(statusText)}</p>${qaBox}<div class="browser-acceptance-actions">${openBtn}${confirmBtn}${replayBtn}${retryBtn}</div></div>`;
 }
+const lfHydrationCache=globalThis.__loopforgeHydrationCache||(globalThis.__loopforgeHydrationCache={});
+function cachedHydration(key,ttlMs,loader){
+  const now=Date.now();
+  const hit=lfHydrationCache[key];
+  if(hit&&hit.pending&&now-hit.at<ttlMs)return hit.pending;
+  if(hit&&hit.value!==undefined&&now-hit.at<ttlMs)return Promise.resolve(hit.value);
+  if(hit&&hit.error&&now-hit.at<ttlMs)return Promise.reject(hit.error);
+  const pending=Promise.resolve().then(loader).then(value=>{
+    lfHydrationCache[key]={at:Date.now(),value,pending:null};
+    return value;
+  }).catch(error=>{
+    lfHydrationCache[key]={at:Date.now(),value:hit&&hit.value,error,pending:null};
+    throw error;
+  });
+  lfHydrationCache[key]={at:now,value:hit&&hit.value,pending};
+  return pending;
+}
+function invalidateHydration(runId){
+  for(const key of Object.keys(lfHydrationCache)){
+    if(!runId||key.includes(':'+runId))delete lfHydrationCache[key];
+  }
+}
 async function loadBrowserQA(runId,nodeId){
   if(!runId)return null;
   const query=nodeId?`?nodeId=${encodeURIComponent(nodeId)}`:'';
@@ -171,6 +193,10 @@ function ensureBrowserQAPoll(runId,nodeId){
   if(browserQAPollTimers[key])return;
   let tries=0;
   const tick=async()=>{
+    if(document.hidden){
+      browserQAPollTimers[key]=setTimeout(tick,2000);
+      return;
+    }
     tries++;
     let data=null;
     try{data=await loadBrowserQA(runId,nodeId)}catch(_){}
@@ -194,7 +220,7 @@ async function hydrateBrowserQAPanels(root){
     const runId=box.dataset.browserQaRun,nodeId=box.dataset.browserQaNode;
     if(!runId||!nodeId)return;
     try{
-      const data=await loadBrowserQA(runId,nodeId);
+      const data=await cachedHydration(`qa:${runId}:${nodeId}`,4000,()=>loadBrowserQA(runId,nodeId));
       renderBrowserQAPanel(box,runId,nodeId,data);
       const status=String(data?.report?.status||data?.browserVerification?.qaStatus||'').trim().toLowerCase();
       if(['pending','running'].includes(status))ensureBrowserQAPoll(runId,nodeId);
@@ -455,6 +481,7 @@ function renderApprovalReviewComments(box,runId,nodeId,comments){
       button.disabled=true;
       try{
         await updateReviewCommentStatus(runId,id,status);
+        invalidateHydration(runId);
         await hydrateApprovalReviewComments(box.closest('.approval-callout, .human-decision, .ap-card')||box);
       }catch(error){
         button.disabled=false;
@@ -471,12 +498,13 @@ async function hydrateApprovalReviewComments(root){
     const runId=box.dataset.reviewCommentsRun,nodeId=box.dataset.reviewCommentsNode;
     if(!runId||!nodeId||typeof loadReviewComments!=='function')return;
     try{
-      const comments=await loadReviewComments(runId);
+      const comments=await cachedHydration(`comments:${runId}`,6000,()=>loadReviewComments(runId));
       renderApprovalReviewComments(box,runId,nodeId,comments);
     }catch(_){}
   }));
 }
 async function refreshReviewCommentPanels(runId){
+  if(runId)invalidateHydration(runId);
   const boxes=[...document.querySelectorAll('[data-review-comments-run]')].filter(box=>!runId||box.dataset.reviewCommentsRun===runId);
   await Promise.all(boxes.map(async box=>{
     try{
@@ -508,6 +536,7 @@ async function mergeRunMRAndContinue(runId,nodeId,url,target,fromEl){
   if(fromEl)fromEl.disabled=true;
   try{
     await api(`/api/runs/${encodeURIComponent(runId)}/mrs/merge`,{method:'POST',body:JSON.stringify({url})});
+    invalidateHydration(runId);
     let approveError='';
     const run=cachedRun(runId),nr=run?.nodes?.[nodeId];
     if(run&&nr?.status==='waiting_approval'&&runAcceptsApproval(run)){
@@ -576,7 +605,7 @@ async function hydrateApprovalMRPanels(root){
     const runId=box.dataset.runMrsRun,nodeId=box.dataset.runMrsNode;
     if(!runId||!nodeId)return;
     try{
-      const mrs=await loadRunMRs(runId);
+      const mrs=await cachedHydration(`mrs:${runId}`,10000,()=>loadRunMRs(runId));
       renderApprovalMRPanel(box,runId,nodeId,mrs);
     }catch(_){}
   }));
@@ -1247,14 +1276,28 @@ function approvalCalloutHTML(node,nr,nodes,run=state.activeRun){
   });
   return `<div class="approval-callout human decision-callout" data-human-context-root data-run-approval="${escapeHTML(approvalKey)}"><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">待确认</span><b class="callout-title">${title}</b><span class="callout-node-name">${lfT('步骤：','Step: ')}<b data-i18n-data>${nodeTitle}</b></span></div></div>${focus}${humanGateSectionsHTML(nr)}</div>`;
 }
+function actionBusyStart(button){
+  if(!button)return false;
+  if(button.disabled)return false;
+  button.disabled=true;
+  button.setAttribute('aria-busy','true');
+  return true;
+}
+function actionBusyEnd(button){
+  if(!button)return;
+  button.disabled=false;
+  button.removeAttribute('aria-busy');
+}
 async function retryWaitingNode(runId,nodeId,fromEl){
   if(queuedRunActionBlocked(runId))return;
+  if(fromEl?.disabled)return;
   const issue=(state.data.issues||[]).find(i=>i.id===issueIdForRun(runId))||state.issueDetailData?.issue;
   const blocked=issueExecutionBlocked(issue);if(blocked)return toast(blocked,'err');
   const nr=cachedRun(runId)?.nodes?.[nodeId];
   const reason=turnsExhausted(nr)?'对话轮次用尽后人工确认重试':(nr?.status==='failed'||runRecoveryKind(nr)?'恢复执行，重试当前节点':'人工确认重试本节点');
   const context=readHumanContext(fromEl);
-  try{await requestRunActivation(runId,'retry',withHumanContext({nodeId,reason,context}));const run=await syncRunControlState(runId);toast(runControlToast(run,'已确认重试本节点'),'ok');renderApprovals(true);if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}
+  if(fromEl)fromEl.disabled=true;
+  try{await requestRunActivation(runId,'retry',withHumanContext({nodeId,reason,context}));const run=await syncRunControlState(runId);toast(runControlToast(run,'已确认重试本节点'),'ok');renderApprovals(true);if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}finally{actionBusyEnd(fromEl)}
 }
 async function declineRetry(runId,nodeId){if(queuedRunActionBlocked(runId))return;if(!await afConfirm({title:'放弃重试确认',message:'确定不重试？本节点将失败，整条 LOOP 停止。',confirmText:'确认不重试',danger: true}))return;try{await api(`/api/runs/${runId}/decline-retry`,{method:'POST',body:JSON.stringify({nodeId})});toast('已选择不重试，节点失败','ok');renderApprovals(true);if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
 async function pauseRun(runId){
@@ -1322,6 +1365,7 @@ async function refreshRunSOP(runId){
   }catch(e){toast(e.message,'err')}
 }
 async function refreshRunAfterBrowserAcceptance(runId){
+  invalidateHydration(runId);
   try{
     const full=await api(`/api/runs/${encodeURIComponent(runId)}`,{silent:true});
     if(full?.id){
@@ -1427,11 +1471,11 @@ async function hydrateDecisionFocus(root){
     let nr=run?.nodes?.[nodeId]||{};
     const tasks=[];
     let comments=null,jobs=null,sections=null,diffError=false,qaData=null;
-    if(typeof loadReviewComments==='function')tasks.push(loadReviewComments(runId).then(c=>{comments=Array.isArray(c)?c:[]}).catch(()=>{}));
-    if((nr?.browserVerification)||run?.workflowSnapshot?.preview?.enabled)tasks.push(loadBrowserQA(runId,nodeId).then(d=>{qaData=d}).catch(()=>{}));
-    tasks.push(api(`/api/runs/${encodeURIComponent(runId)}/build-jobs`,{silent:true}).then(d=>{jobs=Array.isArray(d?.jobs)?d.jobs:[]}).catch(()=>{}));
+    if(typeof loadReviewComments==='function')tasks.push(cachedHydration(`comments:${runId}`,6000,()=>loadReviewComments(runId)).then(c=>{comments=Array.isArray(c)?c:[]}).catch(()=>{}));
+    if((nr?.browserVerification)||run?.workflowSnapshot?.preview?.enabled)tasks.push(cachedHydration(`qa:${runId}:${nodeId}`,4000,()=>loadBrowserQA(runId,nodeId)).then(d=>{qaData=d}).catch(()=>{}));
+    tasks.push(cachedHydration(`buildjobs:${runId}`,3000,()=>api(`/api/runs/${encodeURIComponent(runId)}/build-jobs`,{silent:true})).then(d=>{jobs=Array.isArray(d?.jobs)?d.jobs:[]}).catch(()=>{}));
     const hasRepositories=(run?.repositories||[]).length||run?.repository?.repositoryId||run?.repository?.name;
-    if(hasRepositories)tasks.push(api(`/api/runs/${encodeURIComponent(runId)}/workspace/diff?base=recorded`,{silent:true}).then(s=>{if(Array.isArray(s))sections=s}).catch(()=>{diffError=true}));
+    if(hasRepositories)tasks.push(cachedHydration(`diff:${runId}`,15000,()=>api(`/api/runs/${encodeURIComponent(runId)}/workspace/diff?base=recorded`,{silent:true})).then(s=>{if(Array.isArray(s))sections=s}).catch(()=>{diffError=true}));
     await Promise.all(tasks);
     if(!panel.isConnected)return;
     if(qaData){
@@ -1520,8 +1564,37 @@ async function cancelRunFlow(runId){
   if(!await afConfirm({title:'取消流程确认',message:'确定取消该流程？取消后将不再出现在待我确认列表，对应需求可重新派发。',confirmText:'确认取消',danger: true}))return;
   try{await api(`/api/runs/${encodeURIComponent(runId)}/cancel`,{method:'POST'});toast('流程已取消','ok');await renderApprovals()}catch(e){toast(e.message,'err')}
 }
-async function approveRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;const run=cachedRun(runId),node=run?.nodes?.[nodeId];if(!runAcceptsApproval(run)||(node&&(node.status!=='waiting_approval'||runRecoveryKind(node)||turnsExhausted(node))))return toast(lfT('当前节点需要恢复或已经处理。请刷新运行。','This step needs recovery or has already been handled. Refresh the run.'),'err');if(browserAcceptancePending(run,nodeId,node))return toast(lfT('当前是前端项目，请先打开浏览器预览并确认浏览器验收通过','This is a frontend project. Open the browser preview and confirm browser acceptance first.'),'err');try{await api(`/api/runs/${encodeURIComponent(runId)}/approve`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,context:readHumanContext(fromEl)}))});toast('已批准，流程继续','ok');await renderApprovals();if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
-async function rejectRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;const target=String(fromEl?.dataset?.target||'').trim(),targetName=String(fromEl?.dataset?.targetName||target).trim();if(!target)return toast(lfT('当前节点没有配置上游返工目标','This step has no upstream step to send work back to'),'err');const reason=await afPrompt({title:lfT(`退回上游「${targetName}」重做`,`Send work back to “${targetName}”`),titleData:true,message:lfT(`将重置「${targetName}」及其全部下游节点。请输入返工原因：`,`This resets “${targetName}” and everything after it. Enter the reason:`),messageData:true,defaultValue:lfT('验证未通过，请上游修复后重新提交','Verification failed — fix it upstream and resubmit')});if(reason===null||reason===undefined)return;try{await api(`/api/runs/${runId}/reject`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,targetId:target,reason,context:readHumanContext(fromEl)}))});toast(lfT(`已退回「${targetName}」，开始重跑后续流程`,`Sent back to “${targetName}”. Rerunning downstream`),'ok',undefined,{data:true});await renderApprovals();if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
+async function approveRun(runId,nodeId,fromEl){
+  if(queuedRunActionBlocked(runId))return;
+  if(fromEl?.disabled)return;
+  const run=cachedRun(runId),node=run?.nodes?.[nodeId];
+  if(!runAcceptsApproval(run)||(node&&(node.status!=='waiting_approval'||runRecoveryKind(node)||turnsExhausted(node))))return toast(lfT('当前节点需要恢复或已经处理。请刷新运行。','This step needs recovery or has already been handled. Refresh the run.'),'err');
+  if(browserAcceptancePending(run,nodeId,node))return toast(lfT('当前是前端项目，请先打开浏览器预览并确认浏览器验收通过','This is a frontend project. Open the browser preview and confirm browser acceptance first.'),'err');
+  if(fromEl)fromEl.disabled=true;
+  try{
+    await api(`/api/runs/${encodeURIComponent(runId)}/approve`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,context:readHumanContext(fromEl)}))});
+    invalidateHydration(runId);
+    toast('已批准，流程继续','ok');
+    await renderApprovals();
+    if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop');
+  }catch(e){toast(e.message,'err')}finally{actionBusyEnd(fromEl)}
+}
+async function rejectRun(runId,nodeId,fromEl){
+  if(queuedRunActionBlocked(runId))return;
+  if(fromEl?.disabled)return;
+  const target=String(fromEl?.dataset?.target||'').trim(),targetName=String(fromEl?.dataset?.targetName||target).trim();
+  if(!target)return toast(lfT('当前节点没有配置上游返工目标','This step has no upstream step to send work back to'),'err');
+  if(fromEl)fromEl.disabled=true;
+  const reason=await afPrompt({title:lfT(`退回上游「${targetName}」重做`,`Send work back to “${targetName}”`),titleData:true,message:lfT(`将重置「${targetName}」及其全部下游节点。请输入返工原因：`,`This resets “${targetName}” and everything after it. Enter the reason:`),messageData:true,defaultValue:lfT('验证未通过，请上游修复后重新提交','Verification failed — fix it upstream and resubmit')});
+  if(reason===null||reason===undefined){actionBusyEnd(fromEl);return}
+  try{
+    await api(`/api/runs/${runId}/reject`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,targetId:target,reason,context:readHumanContext(fromEl)}))});
+    invalidateHydration(runId);
+    toast(lfT(`已退回「${targetName}」，开始重跑后续流程`,`Sent back to “${targetName}”. Rerunning downstream`),'ok',undefined,{data:true});
+    await renderApprovals();
+    if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop');
+  }catch(e){toast(e.message,'err')}finally{actionBusyEnd(fromEl)}
+}
 function approvalStatusBadgeHTML(paused){
   const [tone,icon,label]=paused?['neutral','pause','已暂停']:['warn','pending-review','待确认'];
   return `<span class="hui-badge" data-tone="${tone}" data-stage-icon="${icon}">${huiIcon(icon)}<span class="hui-badge-label">${label}</span></span>`;
@@ -1719,6 +1792,9 @@ async function renderApprovals(background=false){
   const batch=$('#approvalBatch');
   if(batch){batch.innerHTML=approvalBatchBarHTML(items);batch.hidden=!batch.innerHTML;bindApprovalBatch()}
   const host=$('#approvalList');
+  const renderSig=JSON.stringify(items.map(r=>{const id=waitingNodeId(r),nr=id?r.nodes?.[id]:null;return [r.id,r.updatedAt,Boolean(r.pauseRequested),id||'',nr?.attempt||0,nr?.reworkCount||0,r.artifactCount||0,nr?.browserVerification?.qaStatus||'',nr?.status||''];}));
+  if(background&&host.dataset.renderSig===renderSig&&host.querySelector('.ap-card'))return;
+  host.dataset.renderSig=renderSig;
   const drafts=new Map();
   host.querySelectorAll('[data-ap-note-key]').forEach(card=>{
     const field=card.querySelector('[data-human-context]');

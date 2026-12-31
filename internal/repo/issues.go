@@ -118,6 +118,24 @@ func (r *IssuesRepo) Issues() []domain.Issue {
 	return out
 }
 
+// IssueProjects maps issue IDs to their project IDs without decoding any
+// issue payload. List endpoints use it for visibility filtering on every poll.
+func (r *IssuesRepo) IssueProjects() map[string]string {
+	type row struct {
+		ID        string
+		ProjectID string
+	}
+	var rows []row
+	if err := r.DB.Table("issues").Select("id, project_id").Find(&rows).Error; err != nil {
+		return map[string]string{}
+	}
+	out := make(map[string]string, len(rows))
+	for _, item := range rows {
+		out[item.ID] = item.ProjectID
+	}
+	return out
+}
+
 func (r *IssuesRepo) Issue(id string) (domain.Issue, bool) {
 	var row issueRow
 	if err := r.DB.Where("id = ?", id).Take(&row).Error; err != nil {

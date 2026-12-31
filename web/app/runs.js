@@ -147,10 +147,11 @@ function startPollingFallback(id){
   clearInterval(state.poll);
   let busy=false;
   const relevant=()=>state.selectedRun===id||(state.drawerOpen&&state.issueDetailData?.run?.id===id);
-  const stop=()=>{clearInterval(timer);if(state.poll===timer)state.poll=null};
+  const stop=()=>{clearInterval(timer);if(state.poll===timer){state.poll=null;if(state.pollWake===wake)state.pollWake=null}};
   const tick=async()=>{
     if(state.poll!==timer||busy)return;
     if(!relevant()){stop();return}
+    if(document.hidden)return;
     busy=true;
     try{
       const run=await api(`/api/runs/${encodeURIComponent(id)}`,{silent:true});
@@ -161,7 +162,8 @@ function startPollingFallback(id){
       if(['succeeded','failed','cancelled'].includes(normalizeRunStatus(run.status))){stop();renderRuns()}
     }catch{}finally{busy=false}
   };
-  const timer=setInterval(tick,4000);state.poll=timer;tick();
+  const wake=()=>{if(state.poll===timer&&!busy)void tick()};
+  const timer=setInterval(tick,4000);state.poll=timer;state.pollWake=wake;tick();
 }
 function sortRunsDescending(runs){
   if(!Array.isArray(runs))return [];
@@ -181,7 +183,7 @@ function syncQueuedRunRefresh(){
   if(queuedRunRefreshTimer!==null)return;
   queuedRunRefreshTimer=setInterval(()=>{if(!queuedRunRefreshNeeded()){stopQueuedRunRefresh();return}refreshRuns(true,true)},4000);
 }
-document.addEventListener('visibilitychange',()=>{syncQueuedRunRefresh();if(queuedRunRefreshNeeded())refreshRuns(true,true)});
+document.addEventListener('visibilitychange',()=>{syncQueuedRunRefresh();if(!document.hidden){if(queuedRunRefreshNeeded())refreshRuns(true,true);if(state.pollWake)state.pollWake()}});
 let refreshRunsPending=null;
 async function refreshRuns(background=false,runsView=false){
   if(refreshRunsPending)return refreshRunsPending;
@@ -191,8 +193,9 @@ async function refreshRuns(background=false,runsView=false){
       const list=sortRunsDescending(await api('/api/runs',opt));
       state.data.runs=list;
       updateApprovalBadge();
-      renderRuns();
-      if(runsView||!background){
+      const needContext=runsView||!background;
+      if(!needContext)renderRuns();
+      if(needContext){
         const contextOpt=runsView?{silent:true}:opt;
         const [tasks,issues]=await Promise.all([api('/api/tasks',contextOpt),api('/api/issues',contextOpt)]);
         state.data.tasks=tasks;
@@ -356,7 +359,12 @@ function renderRuns(){
   const selected=(state.data.workflows||[]).find(w=>w.id===state.runWorkflowFilter);
   if(selected&&!workflows.has(selected.id))workflows.set(selected.id,selected);
   renderRunOverview();
-  $('#runWorkflowFilter').innerHTML='<option value="">全部 LOOP</option>'+[...workflows.values()].map(w=>`<option value="${escapeHTML(w.id)}" ${state.runWorkflowFilter===w.id?'selected':''} data-i18n-skip>${escapeHTML(w.name)}</option>`).join('');
+  const wfSelect=$('#runWorkflowFilter');
+  const wfOptionsSig=JSON.stringify([...workflows.values()].map(w=>[w.id,w.name]));
+  if(wfSelect&&(wfSelect.dataset.optionsSig!==wfOptionsSig||wfSelect.value!==(state.runWorkflowFilter||''))){
+    wfSelect.innerHTML='<option value="">全部 LOOP</option>'+[...workflows.values()].map(w=>`<option value="${escapeHTML(w.id)}" ${state.runWorkflowFilter===w.id?'selected':''} data-i18n-skip>${escapeHTML(w.name)}</option>`).join('');
+    wfSelect.dataset.optionsSig=wfOptionsSig;
+  }
   let base=projectRuns;
   if(state.runWorkflowFilter)base=base.filter(r=>r.workflowId===state.runWorkflowFilter);
   if(state.runQuery)base=base.filter(r=>{const ctx=runContext(r);return `${r.id} ${r.input} ${r.workflowSnapshot?.name||''} ${ctx.issue?.title||''}`.toLowerCase().includes(state.runQuery)});
@@ -390,20 +398,34 @@ function renderRuns(){
     ? ['search',lfT('没有匹配的运行','No matching runs'),lfT('清除筛选条件，或换一个关键词。','Clear the filters or try another search term.'),[['clear',lfT('清除筛选','Clear filters')]]]
     : ['workflow',lfT('当前范围还没有运行记录','No runs in this scope yet'),lfT('从需求派发 LOOP 后，可在这里查看进度和交付结果。','Start a LOOP from a requirement to see its progress and deliverables here.'),[['issues',lfT('前往需求列表','Go to requirements')],['sops',lfT('选择流程','Choose a workflow')]]];
   const definitions=[...workflows.values()];
-  list.innerHTML=pagedRuns.items.map(r=>runRowHTML(r,definitions)).join('')||`<div class="run-list-empty" data-i18n-data>${runIconSlot(empty[0],17,'run-glyph')}<b>${escapeHTML(empty[1])}</b><p>${escapeHTML(empty[2])}</p><div class="run-empty-actions">${empty[3].map(([action,label])=>`<button class="button ghost small" type="button" data-run-empty-action="${action}">${escapeHTML(label)}</button>`).join('')}</div></div>`;
-  list.querySelectorAll('[data-run-empty-action]').forEach(button=>button.onclick=()=>{
-    if(button.dataset.runEmptyAction==='clear')openScopedRunList();else switchView(button.dataset.runEmptyAction);
-  });
+  const listSig=JSON.stringify([
+    state.projectFilter||'',state.runWorkflowFilter||'',state.runQuery||'',state.runFilter||'all',
+    state.runPage||1,Math.floor(Date.now()/300000),runs.length,pagedRuns.items.map(r=>[
+      r.id,normalizeRunStatus(r.status),r.updatedAt,r.pauseRequested?1:0,r.workflowId||'',r.artifactCount||0,
+      r.nodes?Object.values(r.nodes).map(n=>n?.status||'').join(','):''
+    ])
+  ]);
+  if(list.dataset.renderSig!==listSig||!list.firstElementChild){
+    list.dataset.renderSig=listSig;
+    list.innerHTML=pagedRuns.items.map(r=>runRowHTML(r,definitions)).join('')||`<div class="run-list-empty" data-i18n-data>${runIconSlot(empty[0],17,'run-glyph')}<b>${escapeHTML(empty[1])}</b><p>${escapeHTML(empty[2])}</p><div class="run-empty-actions">${empty[3].map(([action,label])=>`<button class="button ghost small" type="button" data-run-empty-action="${action}">${escapeHTML(label)}</button>`).join('')}</div></div>`;
+    list.querySelectorAll('[data-run-empty-action]').forEach(button=>button.onclick=()=>{
+      if(button.dataset.runEmptyAction==='clear')openScopedRunList();else switchView(button.dataset.runEmptyAction);
+    });
+    hydrateRunIcons($('#runsView'));
+    list.querySelectorAll('.run-card').forEach(el=>{
+      el.onclick=(e)=>{if(e.target.closest('.run-view-btn'))return;showRunDetail(el.dataset.id)};
+      el.onkeydown=(e)=>{if(e.key==='Enter'&&e.target===el){e.preventDefault();showRunDetail(el.dataset.id)}};
+    });
+    list.querySelectorAll('.run-view-btn').forEach(btn=>btn.onclick=(e)=>{e.stopPropagation();showRunDetail(btn.dataset.viewRun)});
+    if(focusedRow){const row=list.querySelector(`[data-id="${CSS.escape(focusedRow.dataset.id)}"]`);(focusedPart?row?.querySelector(focusedPart):row)?.focus({preventScroll:true})}
+  }
   const pager=$('#runPager');
-  pager.innerHTML=`<span class="run-total">共 ${runs.length} 条</span>${pagerHTML('runs', pagedRuns)}`;
-  hydrateRunIcons($('#runsView'));
-  list.querySelectorAll('.run-card').forEach(el=>{
-    el.onclick=(e)=>{if(e.target.closest('.run-view-btn'))return;showRunDetail(el.dataset.id)};
-    el.onkeydown=(e)=>{if(e.key==='Enter'&&e.target===el){e.preventDefault();showRunDetail(el.dataset.id)}};
-  });
-  list.querySelectorAll('.run-view-btn').forEach(btn=>btn.onclick=(e)=>{e.stopPropagation();showRunDetail(btn.dataset.viewRun)});
-  bindPager(pager);
-  if(focusedRow){const row=list.querySelector(`[data-id="${CSS.escape(focusedRow.dataset.id)}"]`);(focusedPart?row?.querySelector(focusedPart):row)?.focus({preventScroll:true})}
+  const pagerSig=JSON.stringify([runs.length,pagedRuns.items.map(r=>r.id),state.runPage||1]);
+  if(pager.dataset.renderSig!==pagerSig||!pager.firstElementChild){
+    pager.dataset.renderSig=pagerSig;
+    pager.innerHTML=`<span class="run-total">共 ${runs.length} 条</span>${pagerHTML('runs', pagedRuns)}`;
+    bindPager(pager);
+  }
   syncQueuedRunRefresh();
 }
 function showRunDetail(id){
@@ -1823,7 +1845,11 @@ function schedulePreviewPoll(runId,status){
   if(attempt>=(active?240:60)){stopPreviewPoll();return}
   const delay=Math.min(8000,Math.round(1500*Math.pow(1.5,attempt)));
   state.previewPollAttempt=attempt+1;
-  state.previewPoll=setTimeout(()=>{state.previewPoll=null;loadRunPreview(runId,{silent:true})},delay);
+  state.previewPoll=setTimeout(()=>{
+    state.previewPoll=null;
+    if(document.hidden){state.previewPoll=setTimeout(()=>{state.previewPoll=null;loadRunPreview(runId,{silent:true})},2000);return}
+    loadRunPreview(runId,{silent:true});
+  },delay);
 }
 function previewBackendStorageKey(runId){return 'agentflow.preview.backend.'+runId}
 function readPreviewBackend(runId){
@@ -3151,6 +3177,7 @@ function watchChildRuns(r){
   let settleTicks=0;
   let parentSettleTicks=0;
   state.childRunTimer=setInterval(()=>{
+    if(document.hidden)return;
     const run=state.activeRun;
     if(activeViewName()!=='runs'||$('#runsDetailSection')?.hidden||run?.id!==r.id||state.selectedRun!==r.id){
       clearInterval(state.childRunTimer);state.childRunTimer=null;state.childRunWatchMode='idle';return;
@@ -3480,6 +3507,18 @@ function renderRunDetail(r){
   bindChildSOPActions(host,r,pg);
   bindRunEvalPane(r,host);
   bindKnowledgeCiteInteractions(host);
+  host.querySelectorAll('[data-approve],[data-reject]').forEach(button=>{
+    const action=button.onclick;
+    if(typeof action!=='function')return;
+    button.onclick=(event)=>{
+      if(button.disabled)return;
+      button.disabled=true;
+      button.setAttribute('aria-busy','true');
+      Promise.resolve(action.call(button,event)).catch(()=>{}).finally(()=>{
+        if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy')}
+      });
+    };
+  });
   if(note){
     const current=host.querySelector('[data-run-approval]');
     const field=current?.dataset.runApproval===approval.dataset.runApproval?current.querySelector('[data-human-context]'):null;
@@ -4242,7 +4281,9 @@ async function loadReviewComments(runId,signal){
   return Array.isArray(data?.comments)?data.comments:(Array.isArray(data)?data:[]);
 }
 async function updateReviewCommentStatus(runId,commentId,status){
-  return api(`/api/runs/${encodeURIComponent(runId)}/review-comments/${encodeURIComponent(commentId)}`,{method:'PATCH',body:JSON.stringify({status}),silent:true});
+  const result=await api(`/api/runs/${encodeURIComponent(runId)}/review-comments/${encodeURIComponent(commentId)}`,{method:'PATCH',body:JSON.stringify({status}),silent:true});
+  if(typeof invalidateHydration==='function')invalidateHydration(runId);
+  return result;
 }
 function normalizeReviewComment(c){
   return {
@@ -4514,6 +4555,7 @@ function bindArtifactDiffPanel(root,review,mode){
           }));
         }
         await api(`/api/runs/${encodeURIComponent(review.runId)}/reject`,{method:'POST',body:JSON.stringify(payload)});
+        if(typeof invalidateHydration==='function')invalidateHydration(review.runId);
         $('#artifactModal')?.close();
         const count=drafts.length||unresolved.length;
         toast(`已提交 ${count} 条评审项并打回到「${review.targetName||review.targetId}」`, 'ok', 3200, {data:true});
