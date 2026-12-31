@@ -37,6 +37,9 @@ const (
 const (
 	GenericProductDeliveryWorkflowID  = "generic-product-delivery"
 	GenericFrontendDeliveryWorkflowID = "generic-frontend-delivery"
+	// CodeOnlyWorkflowID edits and commits on the run work branch without
+	// building, pushing, or opening an MR.
+	CodeOnlyWorkflowID = "code-only"
 )
 
 const (
