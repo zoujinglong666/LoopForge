@@ -169,8 +169,8 @@ func TestRegisterFirstAccountBecomesAdminAndSignupToggle(t *testing.T) {
 	var registered struct{ User struct{ ID int64 } }
 	_ = json.Unmarshal(w.Body.Bytes(), &registered)
 	welcome, _ := s.Project(welcomeProjectID)
-	if len(welcome.Members) != 1 || welcome.Members[0].UserID != registered.User.ID || registered.User.ID == 0 {
-		t.Fatalf("new account must join the welcome project: %+v user=%d", welcome.Members, registered.User.ID)
+	if len(welcome.Members) != 0 || registered.User.ID == 0 {
+		t.Fatalf("new accounts must not auto-join existing projects: %+v user=%d", welcome.Members, registered.User.ID)
 	}
 
 	t.Setenv("AGENTFLOW_ALLOW_SIGNUP", "false")

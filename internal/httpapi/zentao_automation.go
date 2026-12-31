@@ -122,6 +122,121 @@ func (h *zentaoHandlers) saveAutomationConfig(cfg zentaoAutomationConfig) error 
 	).Error
 }
 
+func normalizeStoredAutomation(cfg zentaoAutomationConfig) zentaoAutomationConfig {
+	def := defaultZentaoAutomation()
+	if cfg.IntervalMinutes <= 0 {
+		cfg.IntervalMinutes = def.IntervalMinutes
+	}
+	if cfg.MaxPerRun <= 0 {
+		cfg.MaxPerRun = def.MaxPerRun
+	}
+	if strings.TrimSpace(cfg.StatusFilter) == "" {
+		cfg.StatusFilter = def.StatusFilter
+	}
+	if strings.TrimSpace(cfg.Strategy) == "" {
+		cfg.Strategy = def.Strategy
+	}
+	return normalizeAutomationConfig(cfg)
+}
+
+func (h *zentaoHandlers) loadAutomationForUser(userID int64) zentaoAutomationConfig {
+	cfg := defaultZentaoAutomation()
+	if !authRequired() {
+		cfg = h.loadAutomation()
+		cfg.OwnerUserID = userID
+		return cfg
+	}
+	cfg.OwnerUserID = userID
+	if h.repo == nil || h.repo.DB == nil || userID <= 0 {
+		return cfg
+	}
+	if err := h.table(); err != nil {
+		return cfg
+	}
+	var payload string
+	if err := h.repo.DB.Raw("SELECT COALESCE(payload, '') FROM zentao_user_automation WHERE user_id = ?", userID).Row().Scan(&payload); err != nil || strings.TrimSpace(payload) == "" {
+		return cfg
+	}
+	var stored zentaoAutomationConfig
+	if json.Unmarshal([]byte(payload), &stored) != nil {
+		return cfg
+	}
+	if stored.OwnerUserID <= 0 {
+		stored.OwnerUserID = userID
+	}
+	return normalizeStoredAutomation(stored)
+}
+
+func (h *zentaoHandlers) loadAutomationForRequest(c *gin.Context) zentaoAutomationConfig {
+	if !authRequired() {
+		return h.loadAutomation()
+	}
+	user, ok := h.requestUser(c.Request, true)
+	if !ok || user == nil || user.ID <= 0 {
+		return defaultZentaoAutomation()
+	}
+	return h.loadAutomationForUser(user.ID)
+}
+
+func (h *zentaoHandlers) saveAutomationForUser(userID int64, cfg zentaoAutomationConfig) error {
+	if !authRequired() {
+		return h.saveAutomationConfig(cfg)
+	}
+	if h.repo == nil || h.repo.DB == nil || userID <= 0 {
+		return fmt.Errorf("存储未初始化")
+	}
+	if err := h.table(); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return h.repo.DB.Exec(
+		`REPLACE INTO zentao_user_automation (user_id, payload, updated_at) VALUES (?, ?, ?)`,
+		userID, string(raw), time.Now().UTC(),
+	).Error
+}
+
+func (h *zentaoHandlers) saveAutomationForOwner(cfg zentaoAutomationConfig) error {
+	if authRequired() && cfg.OwnerUserID > 0 {
+		return h.saveAutomationForUser(cfg.OwnerUserID, cfg)
+	}
+	return h.saveAutomationConfig(cfg)
+}
+
+func (h *zentaoHandlers) loadAllAutomations() []zentaoAutomationConfig {
+	if !authRequired() {
+		return []zentaoAutomationConfig{h.loadAutomation()}
+	}
+	if h.repo == nil || h.repo.DB == nil {
+		return nil
+	}
+	if err := h.table(); err != nil {
+		return nil
+	}
+	var rows []struct {
+		UserID  int64  `gorm:"column:user_id"`
+		Payload string `gorm:"column:payload"`
+	}
+	if err := h.repo.DB.Table("zentao_user_automation").
+		Select("user_id, COALESCE(payload, '') AS payload").Find(&rows).Error; err != nil {
+		return nil
+	}
+	out := make([]zentaoAutomationConfig, 0, len(rows))
+	for _, row := range rows {
+		var cfg zentaoAutomationConfig
+		if json.Unmarshal([]byte(row.Payload), &cfg) != nil {
+			continue
+		}
+		if cfg.OwnerUserID <= 0 {
+			cfg.OwnerUserID = row.UserID
+		}
+		out = append(out, normalizeStoredAutomation(cfg))
+	}
+	return out
+}
+
 func zentaoAutomationOwner(h *zentaoHandlers, existing int64, requested int64, loginUserID int64) int64 {
 	valid := func(id int64) bool {
 		if id <= 0 {
@@ -218,7 +333,7 @@ func (h *zentaoHandlers) automation(c *gin.Context) {
 	if !h.requireLogin(c) {
 		return
 	}
-	cfg := h.loadAutomation()
+	cfg := h.loadAutomationForRequest(c)
 	if cfg.ProjectID != "" && !h.requireProjectReader(c, cfg.ProjectID) {
 		return
 	}
@@ -238,7 +353,7 @@ func (h *zentaoHandlers) saveAutomation(c *gin.Context) {
 	if current, ok := h.requestUser(c.Request, true); ok && current != nil {
 		loginUserID = current.ID
 	}
-	existing := h.loadAutomation()
+	existing := h.loadAutomationForRequest(c)
 	body = normalizeAutomationConfig(body)
 	if body.ProjectID != "" && !h.requireAutomationManager(c, body.ProjectID) {
 		return
@@ -246,7 +361,11 @@ func (h *zentaoHandlers) saveAutomation(c *gin.Context) {
 	if body.StatusFilter == "" {
 		body.StatusFilter = "active"
 	}
-	body.OwnerUserID = zentaoAutomationOwner(h, existing.OwnerUserID, body.OwnerUserID, loginUserID)
+	if authRequired() {
+		body.OwnerUserID = loginUserID
+	} else {
+		body.OwnerUserID = zentaoAutomationOwner(h, existing.OwnerUserID, body.OwnerUserID, loginUserID)
+	}
 	body.LastRunAt, body.LastRunStatus, body.LastRunMessage, body.LastTrigger, body.LastCreated, body.LastFailed =
 		existing.LastRunAt, existing.LastRunStatus, existing.LastRunMessage, existing.LastTrigger, existing.LastCreated, existing.LastFailed
 	if body.OwnerUserID == 0 {
@@ -257,7 +376,12 @@ func (h *zentaoHandlers) saveAutomation(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if err := h.saveAutomationConfig(body); err != nil {
+	if authRequired() {
+		if err := h.saveAutomationForUser(loginUserID, body); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存定时派活配置失败：" + err.Error()})
+			return
+		}
+	} else if err := h.saveAutomationConfig(body); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存定时派活配置失败：" + err.Error()})
 		return
 	}
@@ -268,7 +392,7 @@ func (h *zentaoHandlers) runAutomation(c *gin.Context) {
 	if !h.requireLogin(c) {
 		return
 	}
-	cfg := h.loadAutomation()
+	cfg := h.loadAutomationForRequest(c)
 	if cfg.ProjectID != "" && !h.requireAutomationManager(c, cfg.ProjectID) {
 		return
 	}
@@ -276,7 +400,9 @@ func (h *zentaoHandlers) runAutomation(c *gin.Context) {
 	if current, ok := h.requestUser(c.Request, true); ok && current != nil {
 		loginUserID = current.ID
 	}
-	if cfg.OwnerUserID == 0 {
+	if authRequired() {
+		cfg.OwnerUserID = loginUserID
+	} else if cfg.OwnerUserID == 0 {
 		cfg.OwnerUserID = zentaoAutomationOwner(h, 0, 0, loginUserID)
 	}
 	if err := h.validateAutomation(&cfg); err != nil {
@@ -312,23 +438,20 @@ func (h *zentaoHandlers) startAutomation(ctx context.Context) {
 }
 
 func (h *zentaoHandlers) automationTick(ctx context.Context) {
-	cfg := h.loadAutomation()
-	if !cfg.Enabled || cfg.OwnerUserID == 0 {
-		return
-	}
-	if cfg.LastRunAt != nil && time.Since(*cfg.LastRunAt) < time.Duration(cfg.IntervalMinutes)*time.Minute {
-		return
-	}
 	if !h.automationMu.TryLock() {
 		return
 	}
 	defer h.automationMu.Unlock()
-	cfg = h.loadAutomation()
-	if !cfg.Enabled {
-		return
+	for _, cfg := range h.loadAllAutomations() {
+		if !cfg.Enabled || cfg.OwnerUserID == 0 {
+			continue
+		}
+		if cfg.LastRunAt != nil && time.Since(*cfg.LastRunAt) < time.Duration(cfg.IntervalMinutes)*time.Minute {
+			continue
+		}
+		updated, _ := h.executeAutomation(ctx, cfg, "timer")
+		_ = h.saveAutomationForOwner(updated)
 	}
-	updated, _ := h.executeAutomation(ctx, cfg, "timer")
-	_ = h.saveAutomationConfig(updated)
 }
 
 func (h *zentaoHandlers) executeAutomation(ctx context.Context, cfg zentaoAutomationConfig, trigger string) (zentaoAutomationConfig, error) {
@@ -341,10 +464,13 @@ func (h *zentaoHandlers) executeAutomation(ctx context.Context, cfg zentaoAutoma
 		cfg.LastRunMessage = message
 		cfg.LastCreated = created
 		cfg.LastFailed = failed
-		_ = h.saveAutomationConfig(cfg)
+		_ = h.saveAutomationForOwner(cfg)
 		return cfg, runErr
 	}
 	settings := h.loadSettings()
+	if authRequired() {
+		settings = h.loadSettingsForUser(cfg.OwnerUserID)
+	}
 	if settings.BaseURL == "" || settings.Account == "" || settings.Password == "" {
 		return finish("failed", "禅道连接尚未配置", 0, 0, fmt.Errorf("禅道连接尚未配置"))
 	}

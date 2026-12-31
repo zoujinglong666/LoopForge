@@ -2484,7 +2484,6 @@ const decide = run => humanDecisionPanelHTML('run-x','summary',nr,node,[node],ru
 for (const [label, run] of [
   ['owner', runIn('mine')],
   ['member', runIn('team')],
-  ['project without owner or members', runIn('open')],
   ['project this client cannot see', runIn('hidden')],
   ['run without a project', runIn('')],
   ['requirement project fallback', runIn('', 'iss-team')],
@@ -2492,6 +2491,8 @@ for (const [label, run] of [
   assert.equal(canDecideRun(run), true, label);
   assert.match(decide(run), /确认通过，继续下游/, label);
 }
+assert.equal(canDecideRun(runIn('open')), false);
+assert.match(decide(runIn('open')), /尚未设置负责人/);
 assert.equal(canDecideRun(runIn('watch')), false);
 assert.match(decide(runIn('watch')), /你是该项目的只读成员/);
 assert.doesNotMatch(decide(runIn('watch')), /确认通过/);
@@ -2500,6 +2501,7 @@ assert.equal(canDecideRun(runIn('other')), false);
 assert.match(decide(runIn('other')), /你不是该项目的成员/);
 state.currentUser = {id:7, isPlatformAdmin:true};
 assert.equal(canDecideRun(runIn('watch')), true, 'platform admin');
+assert.equal(canDecideRun(runIn('open')), true, 'platform admin can decide unowned project');
 state.currentUser = {id:0, isGuest:true};
 assert.match(decide(runIn('open')), /登录后才能审批/);
 state.authRequired = false;

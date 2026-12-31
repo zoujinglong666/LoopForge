@@ -766,7 +766,8 @@ function runDecisionBlock(run){
   const projectId=runWriteProjectId(run);
   if(!projectId)return '';
   const project=(state.data?.projects||[]).find(p=>p.id===projectId);
-  if(!project||(!Number(project.ownerId)&&!(project.members||[]).length))return '';
+  if(!project)return '';
+  if(!Number(project.ownerId)&&!(project.members||[]).length)return 'unowned';
   const uid=Number(user.id);
   if(uid>0&&Number(project.ownerId)===uid)return '';
   const member=(project.members||[]).find(m=>Number(m.userId)===uid);
@@ -831,6 +832,7 @@ function runReadOnlyHTML(run,nodeId){
   const text={
     guest:lfT('登录后才能审批或取消这次运行。','Sign in to approve or cancel this run.'),
     outsider:lfT('你不是该项目的成员，不能审批或取消这次运行。','You are not a member of this project, so you cannot approve or cancel this run.'),
+    unowned:lfT('该项目尚未设置负责人，只有平台管理员可以审批或取消这次运行。','This project has no owner yet; only a platform administrator can approve or cancel this run.'),
     viewer:lfT('你是该项目的只读成员，不能审批或取消这次运行。','You are a read-only member of this project, so you cannot approve or cancel this run.'),
     approver:lfT(`这一步只能由指定确认人处理：${names}。`,`Only the designated approvers can decide this step: ${names}.`),
   }[block]||'';

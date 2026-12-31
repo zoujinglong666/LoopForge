@@ -505,8 +505,8 @@ func TestZentaoBugOperatorRequiresAdminOrProjectOwner(t *testing.T) {
 	if err := h.table(); err != nil {
 		t.Fatal(err)
 	}
-	cfg, _ := json.Marshal(zentaoAutomationConfig{ProductID: "7", ProjectID: "proj"})
-	if err := h.repo.DB.Exec(`INSERT INTO zentao_automation (id, payload, updated_at) VALUES (1, ?, CURRENT_TIMESTAMP)`, string(cfg)).Error; err != nil {
+	cfg, _ := json.Marshal(zentaoAutomationConfig{ProductID: "7", ProjectID: "proj", OwnerUserID: 99})
+	if err := h.repo.DB.Exec(`REPLACE INTO zentao_user_automation (user_id, payload, updated_at) VALUES (99, ?, CURRENT_TIMESTAMP)`, string(cfg)).Error; err != nil {
 		t.Fatal(err)
 	}
 	ctx, _ = gin.CreateTestContext(httptest.NewRecorder())

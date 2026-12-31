@@ -163,7 +163,7 @@ func (h *runsHandlers) workspaceEditAllowed(r *http.Request, run domain.Run, use
 	if !ok {
 		return false
 	}
-	if project.OwnerID == userID || project.OwnerID == 0 && len(project.Members) == 0 {
+	if project.OwnerID == userID {
 		return true
 	}
 	for _, member := range project.Members {

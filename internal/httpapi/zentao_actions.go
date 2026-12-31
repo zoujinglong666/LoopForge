@@ -360,7 +360,7 @@ func (h *zentaoHandlers) requireZentaoBugOperator(c *gin.Context) bool {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "请先登录"})
 		return false
 	}
-	cfg := h.loadAutomation()
+	cfg := h.loadAutomationForUser(user.ID)
 	if cfg.ProjectID != "" {
 		if project, found := h.repo.Project(cfg.ProjectID); found && project.OwnerID == user.ID {
 			return true
@@ -371,7 +371,7 @@ func (h *zentaoHandlers) requireZentaoBugOperator(c *gin.Context) bool {
 }
 
 func (h *zentaoHandlers) bugActionContext(c *gin.Context) (string, *zentaoClient, bool) {
-	settings := h.loadSettings()
+	settings := h.loadSettingsForRequest(c)
 	if settings.BaseURL == "" || settings.Account == "" || settings.Password == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "尚未配置禅道连接"})
 		return "", nil, false
@@ -423,7 +423,7 @@ func (h *zentaoHandlers) respondBugWrite(c *gin.Context, client *zentaoClient, b
 		})
 		return
 	}
-	bug.AIDescription = h.loadBugAIDescription(h.loadSettings(), bug.ID)
+	bug.AIDescription = h.loadBugAIDescription(h.loadSettingsForRequest(c), bug.ID)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "message": message, "bug": bug})
 }
 
@@ -431,7 +431,7 @@ func (h *zentaoHandlers) users(c *gin.Context) {
 	if !h.requireLogin(c) {
 		return
 	}
-	settings := h.loadSettings()
+	settings := h.loadSettingsForRequest(c)
 	if settings.BaseURL == "" || settings.Account == "" || settings.Password == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "尚未配置禅道连接"})
 		return
@@ -857,6 +857,9 @@ func (h *zentaoHandlers) resolveLinkedZentaoBugs(ctx context.Context, issueID, a
 	}
 	result.BugIDs = ids
 	settings := h.loadSettings()
+	if authRequired() {
+		settings = h.loadSettingsForUser(actorUserID)
+	}
 	if settings.BaseURL == "" || settings.Account == "" || settings.Password == "" {
 		return result, errZentaoNotConfigured
 	}

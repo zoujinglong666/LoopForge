@@ -495,6 +495,46 @@ func requirementActor(h *requirementHandlers, c *gin.Context) int64 {
 	return 0
 }
 
+// Project documents follow project membership. Documents without a project
+// belong to their creator and are never readable by other signed-in users.
+func (h *requirementHandlers) canReadRequirementDoc(c *gin.Context, projectID string, createdBy int64) bool {
+	if strings.TrimSpace(projectID) != "" {
+		return h.requireProjectReader(c, projectID)
+	}
+	if !authRequired() || h.isPlatformAdmin(c.Request) {
+		return true
+	}
+	user, ok := h.requestUser(c.Request, true)
+	if !ok || user == nil || user.ID <= 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "请先登录"})
+		return false
+	}
+	if createdBy > 0 && createdBy == user.ID {
+		return true
+	}
+	c.JSON(http.StatusForbidden, gin.H{"error": "无权查看该需求文档"})
+	return false
+}
+
+func (h *requirementHandlers) canWriteRequirementDoc(c *gin.Context, projectID string, createdBy int64) bool {
+	if strings.TrimSpace(projectID) != "" {
+		return h.requireProjectWriter(c, projectID)
+	}
+	if !authRequired() || h.isPlatformAdmin(c.Request) {
+		return true
+	}
+	user, ok := h.requestUser(c.Request, true)
+	if !ok || user == nil || user.ID <= 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "请先登录"})
+		return false
+	}
+	if createdBy > 0 && createdBy == user.ID {
+		return true
+	}
+	c.JSON(http.StatusForbidden, gin.H{"error": "无权修改该需求文档"})
+	return false
+}
+
 func (h *requirementHandlers) docs(c *gin.Context) {
 	projectID := strings.TrimSpace(c.Query("projectId"))
 	if projectID != "" && !h.requireProjectReader(c, projectID) {
@@ -510,8 +550,19 @@ func (h *requirementHandlers) docs(c *gin.Context) {
 		for _, project := range h.filterVisibleProjects(c.Request, h.repo.Projects()) {
 			allowed[project.ID] = true
 		}
+		userID := int64(0)
+		if user, ok := h.requestUser(c.Request, true); ok && user != nil {
+			userID = user.ID
+		}
+		admin := h.isPlatformAdmin(c.Request)
 		visible := make([]requirementDoc, 0, len(docs))
 		for _, doc := range docs {
+			if strings.TrimSpace(doc.ProjectID) == "" {
+				if !authRequired() || admin || (userID > 0 && doc.CreatedBy == userID) {
+					visible = append(visible, doc)
+				}
+				continue
+			}
 			if allowed[doc.ProjectID] {
 				visible = append(visible, doc)
 			}
@@ -531,7 +582,7 @@ func (h *requirementHandlers) doc(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "需求文档不存在"})
 		return
 	}
-	if !h.requireProjectReader(c, doc.ProjectID) {
+	if !h.canReadRequirementDoc(c, doc.ProjectID, doc.CreatedBy) {
 		return
 	}
 	versions, _ := loadRequirementVersions(h.repo, doc.ID)
@@ -562,7 +613,7 @@ func (h *requirementHandlers) saveDoc(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "不能修改需求文档所属项目"})
 			return
 		}
-		if !h.requireProjectWriter(c, existing.ProjectID) {
+		if !h.canWriteRequirementDoc(c, existing.ProjectID, existing.CreatedBy) {
 			return
 		}
 		body.ProjectID = existing.ProjectID
@@ -627,7 +678,7 @@ func (h *requirementHandlers) updateDocMeta(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "需求文档不存在"})
 		return
 	}
-	if !h.requireProjectWriter(c, doc.ProjectID) {
+	if !h.canWriteRequirementDoc(c, doc.ProjectID, doc.CreatedBy) {
 		return
 	}
 	var body struct {
@@ -676,7 +727,7 @@ func (h *requirementHandlers) deleteDoc(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "需求文档不存在"})
 		return
 	}
-	if !h.requireProjectWriter(c, doc.ProjectID) {
+	if !h.canWriteRequirementDoc(c, doc.ProjectID, doc.CreatedBy) {
 		return
 	}
 	if iterations, err := loadRequirementIterations(h.repo, doc.ProjectID); err == nil {
@@ -1198,7 +1249,7 @@ func (h *requirementHandlers) docImage(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "图片不存在"})
 		return
 	}
-	if !h.requireProjectReader(c, record.ProjectID) {
+	if !h.canReadRequirementDoc(c, record.ProjectID, record.CreatedBy) {
 		return
 	}
 	c.Header("Cache-Control", "private, max-age=86400")
@@ -1217,7 +1268,7 @@ func (h *requirementHandlers) publishDoc(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "需求文档不存在"})
 		return
 	}
-	if !h.requireProjectWriter(c, doc.ProjectID) {
+	if !h.canWriteRequirementDoc(c, doc.ProjectID, doc.CreatedBy) {
 		return
 	}
 	var body struct {
@@ -1279,7 +1330,7 @@ func (h *requirementHandlers) versions(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "需求文档不存在"})
 		return
 	}
-	if !h.requireProjectReader(c, doc.ProjectID) {
+	if !h.canReadRequirementDoc(c, doc.ProjectID, doc.CreatedBy) {
 		return
 	}
 	versions, err := loadRequirementVersions(h.repo, doc.ID)
@@ -1300,7 +1351,7 @@ func (h *requirementHandlers) restoreVersion(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "需求文档不存在"})
 		return
 	}
-	if !h.requireProjectWriter(c, doc.ProjectID) {
+	if !h.canWriteRequirementDoc(c, doc.ProjectID, doc.CreatedBy) {
 		return
 	}
 	var body struct {
@@ -1415,7 +1466,7 @@ func (h *requirementHandlers) saveIteration(c *gin.Context) {
 		return
 	}
 	if found {
-		if !h.requireProjectWriter(c, existing.ProjectID) {
+		if !h.canWriteRequirementDoc(c, existing.ProjectID, existing.CreatedBy) {
 			return
 		}
 		body.ProjectID = existing.ProjectID

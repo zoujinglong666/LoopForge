@@ -158,8 +158,8 @@ func TestProjectContentWritesRequireMembership(t *testing.T) {
 	if saved, _ := s.Issue("i1"); saved.Title != "Fix login" || saved.Status == "closed" {
 		t.Fatalf("issue changed by a non-member: %+v", saved)
 	}
-	if code := call(other, "POST", "/api/issues", `{"projectId":"shared","title":"Shared idea"}`); code != 200 {
-		t.Fatalf("ownerless projects stay shared: %d", code)
+	if code := call(other, "POST", "/api/issues", `{"projectId":"shared","title":"Shared idea"}`); code != 403 {
+		t.Fatalf("ownerless projects are no longer shared with every account: %d", code)
 	}
 	if err := s.PutProject(domain.Project{ID: "ownerless-team", Name: "Ownerless team", Members: []domain.ProjectMember{
 		{UserID: memberUser.ID, Role: "member"},
@@ -413,9 +413,11 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 		for name, cookie := range map[string]*http.Cookie{"owner": owner, "viewer": viewer, "other": other, "admin": admin} {
 			for _, path := range []string{"/api/mcp-servers", "/api/bootstrap"} {
 				w := request(cookie, http.MethodGet, path)
+				wantPrivate := name != "other"
+				wantShared := name == "admin"
 				if w.Code != http.StatusOK ||
-					bytes.Contains(w.Body.Bytes(), []byte(privateMCP)) != (name != "other") ||
-					!bytes.Contains(w.Body.Bytes(), []byte(sharedMCP)) {
+					bytes.Contains(w.Body.Bytes(), []byte(privateMCP)) != wantPrivate ||
+					bytes.Contains(w.Body.Bytes(), []byte(sharedMCP)) != wantShared {
 					t.Errorf("%s %s: unexpected catalog visibility (status %d)", name, path, w.Code)
 				}
 			}

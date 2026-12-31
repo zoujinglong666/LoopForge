@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"agentflow/internal/domain"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -26,10 +28,11 @@ type zentaoHandlers struct {
 }
 
 type zentaoSettings struct {
-	BaseURL   string `json:"baseUrl"`
-	Account   string `json:"account"`
-	Password  string `json:"-"`
-	ProductID string `json:"productId"`
+	BaseURL     string `json:"baseUrl"`
+	Account     string `json:"account"`
+	Password    string `json:"-"`
+	ProductID   string `json:"productId"`
+	OwnerUserID int64  `json:"-"`
 }
 
 type zentaoSettingsView struct {
@@ -137,14 +140,106 @@ func (h *zentaoHandlers) table() error {
 	)`).Error; err != nil {
 		return err
 	}
-	return h.repo.DB.Exec(`CREATE TABLE IF NOT EXISTS zentao_bug_ai_notes (
+	if err := h.repo.DB.Exec(`CREATE TABLE IF NOT EXISTS zentao_bug_ai_notes (
 		base_url VARCHAR(300) NOT NULL DEFAULT '',
 		bug_id VARCHAR(64) NOT NULL DEFAULT '',
 		ai_description LONGTEXT NULL,
 		updated_by VARCHAR(160) NOT NULL DEFAULT '',
 		updated_at DATETIME NULL,
 		PRIMARY KEY (base_url, bug_id)
-	)`).Error
+	)`).Error; err != nil {
+		return err
+	}
+	for _, ddl := range []string{
+		`CREATE TABLE IF NOT EXISTS zentao_user_settings (
+			user_id BIGINT PRIMARY KEY,
+			base_url VARCHAR(300) NOT NULL DEFAULT '',
+			account VARCHAR(120) NOT NULL DEFAULT '',
+			password VARCHAR(300) NOT NULL DEFAULT '',
+			product_id VARCHAR(40) NOT NULL DEFAULT '',
+			updated_at DATETIME NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS zentao_user_automation (
+			user_id BIGINT PRIMARY KEY,
+			payload LONGTEXT NULL,
+			updated_at DATETIME NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS zentao_user_bug_ai_notes (
+			user_id BIGINT NOT NULL DEFAULT 0,
+			base_url VARCHAR(300) NOT NULL DEFAULT '',
+			bug_id VARCHAR(64) NOT NULL DEFAULT '',
+			ai_description LONGTEXT NULL,
+			updated_by VARCHAR(160) NOT NULL DEFAULT '',
+			updated_at DATETIME NULL,
+			PRIMARY KEY (user_id, base_url, bug_id)
+		)`,
+	} {
+		if err := h.repo.DB.Exec(ddl).Error; err != nil {
+			return err
+		}
+	}
+	h.migrateLegacyZentaoData()
+	return nil
+}
+
+// migrateLegacyZentaoData copies the old single-tenant ZenTao connection and
+// automation row to the account that owned the automation, so existing
+// installations keep working while other accounts can no longer read it.
+func (h *zentaoHandlers) migrateLegacyZentaoData() {
+	if h == nil || h.repo == nil || h.repo.DB == nil || !authRequired() {
+		return
+	}
+	var legacySettings, legacyAutomation int64
+	_ = h.repo.DB.Table("zentao_settings").Where("id = 1").Count(&legacySettings).Error
+	_ = h.repo.DB.Table("zentao_automation").Where("id = 1").Count(&legacyAutomation).Error
+	if legacySettings == 0 && legacyAutomation == 0 {
+		return
+	}
+	var userRows, autoRows int64
+	_ = h.repo.DB.Table("zentao_user_settings").Count(&userRows).Error
+	_ = h.repo.DB.Table("zentao_user_automation").Count(&autoRows).Error
+	if userRows > 0 && autoRows > 0 {
+		return
+	}
+	ownerID := int64(0)
+	if legacyAutomation > 0 {
+		var payload string
+		if err := h.repo.DB.Raw("SELECT COALESCE(payload, '') FROM zentao_automation WHERE id = 1").Row().Scan(&payload); err == nil {
+			var cfg struct {
+				OwnerUserID int64 `json:"ownerUserId"`
+			}
+			if json.Unmarshal([]byte(payload), &cfg) == nil && cfg.OwnerUserID > 0 {
+				if _, ok := h.repo.User(cfg.OwnerUserID); ok {
+					ownerID = cfg.OwnerUserID
+				}
+			}
+		}
+	}
+	if ownerID == 0 {
+		for _, u := range h.repo.Users() {
+			if u.PlatformRole == domain.PlatformRoleAdmin {
+				ownerID = u.ID
+				break
+			}
+		}
+	}
+	if ownerID == 0 {
+		return
+	}
+	if legacySettings > 0 && userRows == 0 {
+		_ = h.repo.DB.Exec(
+			`INSERT INTO zentao_user_settings (user_id, base_url, account, password, product_id, updated_at)
+			 SELECT ?, base_url, account, password, product_id, updated_at FROM zentao_settings WHERE id = 1`,
+			ownerID,
+		).Error
+	}
+	if legacyAutomation > 0 && autoRows == 0 {
+		_ = h.repo.DB.Exec(
+			`INSERT INTO zentao_user_automation (user_id, payload, updated_at)
+			 SELECT ?, payload, updated_at FROM zentao_automation WHERE id = 1`,
+			ownerID,
+		).Error
+	}
 }
 
 func zentaoAIDescriptionScope(settings zentaoSettings) string {
@@ -172,9 +267,15 @@ func (h *zentaoHandlers) loadBugAIDescriptions(settings zentaoSettings, bugs []z
 		return bugs
 	}
 	notes := map[string]string{}
-	rows, err := h.repo.DB.Table("zentao_bug_ai_notes").
+	query := h.repo.DB.Table("zentao_bug_ai_notes").
 		Select("bug_id, COALESCE(ai_description, '')").
-		Where("base_url = ? AND bug_id IN ?", scope, ids).Rows()
+		Where("base_url = ? AND bug_id IN ?", scope, ids)
+	if settings.OwnerUserID > 0 {
+		query = h.repo.DB.Table("zentao_user_bug_ai_notes").
+			Select("bug_id, COALESCE(ai_description, '')").
+			Where("user_id = ? AND base_url = ? AND bug_id IN ?", settings.OwnerUserID, scope, ids)
+	}
+	rows, err := query.Rows()
 	if err == nil && rows != nil {
 		for rows.Next() {
 			var id, note string
@@ -213,6 +314,19 @@ func (h *zentaoHandlers) saveBugAIDescription(settings zentaoSettings, bugID, no
 		return fmt.Errorf("禅道配置或 Bug 编号无效")
 	}
 	note = strings.TrimSpace(note)
+	if settings.OwnerUserID > 0 {
+		if note == "" {
+			return h.repo.DB.Exec(
+				"DELETE FROM zentao_user_bug_ai_notes WHERE user_id = ? AND base_url = ? AND bug_id = ?",
+				settings.OwnerUserID, scope, bugID,
+			).Error
+		}
+		return h.repo.DB.Exec(
+			`REPLACE INTO zentao_user_bug_ai_notes (user_id, base_url, bug_id, ai_description, updated_by, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			settings.OwnerUserID, scope, bugID, note, strings.TrimSpace(operator), time.Now().UTC(),
+		).Error
+	}
 	if note == "" {
 		return h.repo.DB.Exec(
 			"DELETE FROM zentao_bug_ai_notes WHERE base_url = ? AND bug_id = ?",
@@ -233,7 +347,7 @@ func (h *zentaoHandlers) saveBugAIDescriptionHandler(c *gin.Context) {
 	if !h.requireZentaoBugOperator(c) {
 		return
 	}
-	settings := h.loadSettings()
+	settings := h.loadSettingsForRequest(c)
 	if settings.BaseURL == "" || settings.Account == "" || settings.Password == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "尚未配置禅道连接"})
 		return
@@ -286,6 +400,53 @@ func (h *zentaoHandlers) loadSettings() zentaoSettings {
 	return settings
 }
 
+// loadSettingsForUser returns the authenticated user's own ZenTao connection.
+// Legacy/environment settings are only used when authentication is disabled
+// (single-operator mode), never shared with other signed-in accounts.
+func (h *zentaoHandlers) loadSettingsForUser(userID int64) zentaoSettings {
+	if !authRequired() {
+		return h.loadSettings()
+	}
+	settings := zentaoSettings{OwnerUserID: userID}
+	if userID <= 0 || h.repo == nil || h.repo.DB == nil {
+		return settings
+	}
+	if err := h.table(); err != nil {
+		return settings
+	}
+	var stored zentaoSettings
+	row := h.repo.DB.Raw(
+		"SELECT base_url, account, password, product_id FROM zentao_user_settings WHERE user_id = ?", userID,
+	).Row()
+	if err := row.Scan(&stored.BaseURL, &stored.Account, &stored.Password, &stored.ProductID); err == nil {
+		stored.OwnerUserID = userID
+		return stored
+	}
+	return settings
+}
+
+func (h *zentaoHandlers) loadSettingsForRequest(c *gin.Context) zentaoSettings {
+	if !authRequired() {
+		return h.loadSettings()
+	}
+	user, ok := h.requestUser(c.Request, true)
+	if !ok || user == nil || user.ID <= 0 {
+		return zentaoSettings{}
+	}
+	return h.loadSettingsForUser(user.ID)
+}
+
+func (h *zentaoHandlers) saveUserSettings(userID int64, settings zentaoSettings) error {
+	if err := h.table(); err != nil {
+		return err
+	}
+	return h.repo.DB.Exec(
+		`REPLACE INTO zentao_user_settings (user_id, base_url, account, password, product_id, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		userID, settings.BaseURL, settings.Account, settings.Password, settings.ProductID, time.Now().UTC(),
+	).Error
+}
+
 func maskZTSecret(value string) string {
 	if value == "" {
 		return ""
@@ -312,10 +473,13 @@ func (h *zentaoHandlers) settings(c *gin.Context) {
 	if !h.requireLogin(c) {
 		return
 	}
-	settings := h.loadSettings()
-	source := "workspace"
-	if envOnly := os.Getenv("ZENTAO_BASE_URL") != "" && h.repo.DB == nil; envOnly {
-		source = "env"
+	settings := h.loadSettingsForRequest(c)
+	source := "personal"
+	if !authRequired() {
+		source = "workspace"
+		if envOnly := os.Getenv("ZENTAO_BASE_URL") != "" && h.repo.DB == nil; envOnly {
+			source = "env"
+		}
 	}
 	c.JSON(http.StatusOK, h.settingsView(settings, source))
 }
@@ -332,7 +496,7 @@ func (h *zentaoHandlers) saveSettings(c *gin.Context) {
 	if !h.requireLogin(c) {
 		return
 	}
-	if !h.requireZentaoAdmin(c) {
+	if !authRequired() && !h.requireZentaoAdmin(c) {
 		return
 	}
 	var body struct {
@@ -350,29 +514,44 @@ func (h *zentaoHandlers) saveSettings(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "禅道地址必须以 http:// 或 https:// 开头"})
 		return
 	}
-	existing := h.loadSettings()
+	existing := h.loadSettingsForRequest(c)
 	password := existing.Password
 	if body.ClearPassword {
 		password = ""
 	} else if strings.TrimSpace(body.Password) != "" {
 		password = strings.TrimSpace(body.Password)
 	}
-	if err := h.table(); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存禅道配置失败：" + err.Error()})
-		return
-	}
-	if err := h.repo.DB.Exec(
-		`INSERT INTO zentao_settings (id, base_url, account, password, product_id, updated_at)
-		 VALUES (1, ?, ?, ?, ?, UTC_TIMESTAMP())
-		 ON DUPLICATE KEY UPDATE base_url = VALUES(base_url), account = VALUES(account),
-		 password = VALUES(password), product_id = VALUES(product_id), updated_at = UTC_TIMESTAMP()`,
-		baseURL, strings.TrimSpace(body.Account), password, strings.TrimSpace(body.ProductID),
-	).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存禅道配置失败：" + err.Error()})
-		return
-	}
 	saved := zentaoSettings{BaseURL: baseURL, Account: strings.TrimSpace(body.Account), Password: password, ProductID: strings.TrimSpace(body.ProductID)}
-	c.JSON(http.StatusOK, h.settingsView(saved, "workspace"))
+	source := "workspace"
+	if authRequired() {
+		user, ok := h.requestUser(c.Request, true)
+		if !ok || user == nil || user.ID <= 0 {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "请先登录"})
+			return
+		}
+		saved.OwnerUserID = user.ID
+		source = "personal"
+		if err := h.saveUserSettings(user.ID, saved); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存禅道配置失败：" + err.Error()})
+			return
+		}
+	} else {
+		if err := h.table(); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存禅道配置失败：" + err.Error()})
+			return
+		}
+		if err := h.repo.DB.Exec(
+			`INSERT INTO zentao_settings (id, base_url, account, password, product_id, updated_at)
+			 VALUES (1, ?, ?, ?, ?, UTC_TIMESTAMP())
+			 ON DUPLICATE KEY UPDATE base_url = VALUES(base_url), account = VALUES(account),
+			 password = VALUES(password), product_id = VALUES(product_id), updated_at = UTC_TIMESTAMP()`,
+			baseURL, strings.TrimSpace(body.Account), password, strings.TrimSpace(body.ProductID),
+		).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存禅道配置失败：" + err.Error()})
+			return
+		}
+	}
+	c.JSON(http.StatusOK, h.settingsView(saved, source))
 }
 
 type zentaoClient struct {
@@ -880,6 +1059,9 @@ func (h *zentaoHandlers) chooseDefaultProduct(settings zentaoSettings, products 
 		return strings.TrimSpace(settings.ProductID)
 	}
 	cfg := h.loadAutomation()
+	if settings.OwnerUserID > 0 {
+		cfg = h.loadAutomationForUser(settings.OwnerUserID)
+	}
 	if zentaoProductExists(products, cfg.ProductID) {
 		return strings.TrimSpace(cfg.ProductID)
 	}
@@ -905,6 +1087,28 @@ func (h *zentaoHandlers) saveDefaultProductID(productID string) {
 	).Error
 }
 
+func (h *zentaoHandlers) saveDefaultProductIDForRequest(c *gin.Context, productID string) {
+	productID = strings.TrimSpace(productID)
+	if productID == "" {
+		return
+	}
+	if !authRequired() {
+		h.saveDefaultProductID(productID)
+		return
+	}
+	user, ok := h.requestUser(c.Request, true)
+	if !ok || user == nil || user.ID <= 0 {
+		return
+	}
+	if err := h.table(); err != nil {
+		return
+	}
+	_ = h.repo.DB.Exec(
+		"UPDATE zentao_user_settings SET product_id = ?, updated_at = ? WHERE user_id = ?",
+		productID, time.Now().UTC(), user.ID,
+	).Error
+}
+
 func (h *zentaoHandlers) saveDefaultProduct(c *gin.Context) {
 	if !h.requireLogin(c) {
 		return
@@ -923,7 +1127,7 @@ func (h *zentaoHandlers) saveDefaultProduct(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择有效的禅道产品"})
 		return
 	}
-	settings := h.loadSettings()
+	settings := h.loadSettingsForRequest(c)
 	if settings.BaseURL == "" || settings.Account == "" || settings.Password == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "尚未配置禅道连接"})
 		return
@@ -938,7 +1142,7 @@ func (h *zentaoHandlers) saveDefaultProduct(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "所选禅道产品不存在或当前账号无权访问"})
 		return
 	}
-	h.saveDefaultProductID(productID)
+	h.saveDefaultProductIDForRequest(c, productID)
 	settings.ProductID = productID
 	c.JSON(http.StatusOK, h.settingsView(settings, "workspace"))
 }
@@ -947,7 +1151,7 @@ func (h *zentaoHandlers) test(c *gin.Context) {
 	if !h.requireLogin(c) {
 		return
 	}
-	settings := h.loadSettings()
+	settings := h.loadSettingsForRequest(c)
 	if settings.BaseURL == "" || settings.Account == "" || settings.Password == "" {
 		c.JSON(http.StatusOK, gin.H{"ok": false, "message": "未配置禅道地址、账号或密码"})
 		return
@@ -974,7 +1178,7 @@ func (h *zentaoHandlers) products(c *gin.Context) {
 	if !h.requireLogin(c) {
 		return
 	}
-	settings := h.loadSettings()
+	settings := h.loadSettingsForRequest(c)
 	if settings.BaseURL == "" || settings.Account == "" || settings.Password == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "尚未配置禅道连接"})
 		return
@@ -986,7 +1190,7 @@ func (h *zentaoHandlers) products(c *gin.Context) {
 		return
 	}
 	if chosen := h.chooseDefaultProduct(settings, products); chosen != "" && chosen != strings.TrimSpace(settings.ProductID) {
-		h.saveDefaultProductID(chosen)
+		h.saveDefaultProductIDForRequest(c, chosen)
 	}
 	c.JSON(http.StatusOK, products)
 }
@@ -995,7 +1199,7 @@ func (h *zentaoHandlers) bugs(c *gin.Context) {
 	if !h.requireLogin(c) {
 		return
 	}
-	settings := h.loadSettings()
+	settings := h.loadSettingsForRequest(c)
 	if settings.BaseURL == "" || settings.Account == "" || settings.Password == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "尚未配置禅道连接"})
 		return
@@ -1009,7 +1213,7 @@ func (h *zentaoHandlers) bugs(c *gin.Context) {
 		if products, perr := client.listProducts(); perr == nil {
 			productID = h.chooseDefaultProduct(settings, products)
 			if productID != "" && productID != strings.TrimSpace(settings.ProductID) {
-				h.saveDefaultProductID(productID)
+				h.saveDefaultProductIDForRequest(c, productID)
 			}
 		}
 	}
@@ -1038,7 +1242,7 @@ func (h *zentaoHandlers) bug(c *gin.Context) {
 	if !h.requireLogin(c) {
 		return
 	}
-	settings := h.loadSettings()
+	settings := h.loadSettingsForRequest(c)
 	if settings.BaseURL == "" || settings.Account == "" || settings.Password == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "尚未配置禅道连接"})
 		return

@@ -117,8 +117,8 @@ func TestPlatformAdminsManageAccounts(t *testing.T) {
 		t.Fatal("the new account signs in with the initial password")
 	}
 	welcome, _ := s.Project(welcomeProjectID)
-	if len(welcome.Members) != 1 || welcome.Members[0].UserID != created.UserID {
-		t.Fatalf("new account joins the welcome project: %+v", welcome.Members)
+	if len(welcome.Members) != 0 {
+		t.Fatalf("new accounts must not auto-join existing projects: %+v", welcome.Members)
 	}
 
 	w = client.call(owner, "GET", "/api/platform/accounts", "", "")

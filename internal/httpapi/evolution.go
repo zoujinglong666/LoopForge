@@ -120,7 +120,7 @@ func (h *evolutionHandlers) requireProjectReader(c *gin.Context, projectID strin
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "请先登录"})
 		return false
 	}
-	if p.OwnerID == 0 || p.OwnerID == user.ID {
+	if p.OwnerID == user.ID {
 		return true
 	}
 	for _, member := range p.Members {

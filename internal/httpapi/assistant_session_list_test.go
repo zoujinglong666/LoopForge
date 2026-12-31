@@ -157,9 +157,9 @@ func TestAssistantSessionListPreservesVisibilityAndMetadata(t *testing.T) {
 		user domain.User
 		keys []string
 	}{
-		{"member", viewer, []string{"owned", "member", "open", "branch", "personal"}},
-		{"owner", owner, []string{"member", "private", "open", "members-only", "branch", "foreign"}},
-		{"outsider", domain.User{ID: 103, LoginName: "session-list-outsider"}, []string{"open"}},
+		{"member", viewer, []string{"owned", "member", "branch", "personal"}},
+		{"owner", owner, []string{"member", "private", "members-only", "branch", "foreign"}},
+		{"outsider", domain.User{ID: 103, LoginName: "session-list-outsider"}, nil},
 		{"admin", domain.User{ID: 104, LoginName: "example-maintainer"}, []string{"owned", "member", "private", "open", "members-only", "branch"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
